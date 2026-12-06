@@ -38,6 +38,9 @@ public class UpdateWorkflowContractTest {
         assertFalse(publicWorkflow.contains("androiddebugkey"));
         assertTrue(publicWorkflow.contains("targetCommitish"));
         assertTrue(publicWorkflow.contains("verify-release-apk.sh"));
+        assertTrue(publicWorkflow.contains(
+                "V[0-9]+ Signer: certificate SHA-256 digest:"));
+        assertTrue(publicWorkflow.contains("signer_fingerprints"));
     }
 
     @Test
