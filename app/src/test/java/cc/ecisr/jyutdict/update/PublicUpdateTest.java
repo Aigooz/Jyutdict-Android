@@ -61,7 +61,7 @@ public class PublicUpdateTest {
                 + "{\"tag_name\":\"build-9999\",\"draft\":true},"
                 + "{\"tag_name\":\"build-9998\",\"assets\":[]},"
                 + "{\"tag_name\":\"build-1001\",\"assets\":[{"
-                + "\"name\":\"Yueci-Android-dual-debug.apk\","
+                + "\"name\":\"Yueci-Android-dual-release.apk\","
                 + "\"browser_download_url\":\"https://github.com/Aigooz/Jyutdict-Android/releases/download/build-1001/app.apk\"}]}]");
         AppUpdateClient.ReleaseInfo release = AppUpdateClient.selectBestRelease(releases);
         assertNotNull(release);

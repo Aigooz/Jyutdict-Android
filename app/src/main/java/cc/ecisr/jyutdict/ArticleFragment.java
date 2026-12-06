@@ -174,7 +174,7 @@ public class ArticleFragment extends Fragment {
         isLoading = true;
         MotionUtil.showOnly(stateContainer, progressBar, progressBar, errorText, webView);
 
-        final int requestViewGeneration = viewGeneration;
+        final int requestViewGeneration = ++viewGeneration;
         contentRequest.enqueue(ApiUrlBuilder.from(URL_API_BASE, "articles/about")
                 .add("id", articleId).build(), new HttpUtil.Callback() {
             @Override
@@ -190,9 +190,9 @@ public class ArticleFragment extends Fragment {
     }
 
     private void finishLoad(int requestGeneration, String cacheKey, String response) {
-        isLoading = false;
         if (requestGeneration != viewGeneration || !isAdded() || webView == null
                 || progressBar == null || errorText == null) return;
+        isLoading = false;
         if (response != null && applyResponse(response)) {
             if (getContext() != null) DiskTextCache.write(getContext(), cacheKey, response);
             return;
@@ -200,10 +200,13 @@ public class ArticleFragment extends Fragment {
         String stale = getContext() == null
                 ? null : DiskTextCache.readAny(getContext(), cacheKey);
         if (stale != null && applyResponse(stale)) return;
-        if (!loadBundledArticleFallback(cacheKey)) showError();
+        if (stale != null && getContext() != null) {
+            DiskTextCache.remove(getContext(), cacheKey);
+        }
+        if (!loadBundledArticleFallback()) showError();
     }
 
-    private boolean loadBundledArticleFallback(String cacheKey) {
+    private boolean loadBundledArticleFallback() {
         if (getActivity() == null) return false;
         String fileName;
         switch (articleId) {
@@ -232,9 +235,7 @@ public class ArticleFragment extends Fragment {
                 markdown.append(line).append('\n');
             }
             JSONObject fallback = getFallbackParsingFromMarkdown(markdown);
-            if (getContext() != null) {
-                DiskTextCache.write(getContext(), cacheKey, fallback.toString());
-            }
+            // Bundled content is a temporary fallback, not a fresh server response.
             return applyResponse(fallback.toString());
         } catch (IOException | JSONException | RuntimeException e) {
             return false;

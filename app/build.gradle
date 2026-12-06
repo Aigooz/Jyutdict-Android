@@ -12,6 +12,19 @@ def updateBuildNumber = providers.gradleProperty("appUpdateBuild").getOrElse("0"
 def updateRepository = providers.gradleProperty("appUpdateRepo")
         .getOrElse("Aigooz/Jyutdict-Android")
 def customDebugKeystore = providers.gradleProperty("appDebugKeystore").orNull
+def releaseKeystorePath = providers.gradleProperty("appReleaseKeystore").orNull
+def releaseStorePassword = providers.gradleProperty("appReleaseStorePassword").orNull
+def releaseKeyAlias = providers.gradleProperty("appReleaseKeyAlias").orNull
+def releaseKeyPassword = providers.gradleProperty("appReleaseKeyPassword").orNull
+def hasText = { value -> value != null && !value.trim().isEmpty() }
+def releaseKeystore = hasText(releaseKeystorePath)
+        ? rootProject.file(releaseKeystorePath.trim())
+        : null
+def releaseSigningConfigured = releaseKeystore != null
+        && releaseKeystore.isFile()
+        && hasText(releaseStorePassword)
+        && hasText(releaseKeyAlias)
+        && hasText(releaseKeyPassword)
 def semanticVersionMatcher = semanticVersion =~ /^(\d+)\.(\d+)\.(\d+)$/
 if (!semanticVersionMatcher.matches()) {
     throw new GradleException("appVersionName must use major.minor.patch: ${semanticVersion}")
@@ -42,6 +55,16 @@ android {
             }
         }
     }
+    if (releaseSigningConfigured) {
+        signingConfigs {
+            release {
+                storeFile releaseKeystore
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
 
     defaultConfig {
         applicationId "cc.ecisr.jyutdict${appIdSuffix}"
@@ -67,6 +90,9 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {
@@ -86,6 +112,33 @@ android {
         unitTests.includeAndroidResources = true
     }
 
+}
+
+def verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "Fails release packaging when the private update signing key is missing."
+    doLast {
+        def missing = []
+        if (!hasText(releaseKeystorePath)) missing.add("appReleaseKeystore")
+        if (!hasText(releaseStorePassword)) missing.add("appReleaseStorePassword")
+        if (!hasText(releaseKeyAlias)) missing.add("appReleaseKeyAlias")
+        if (!hasText(releaseKeyPassword)) missing.add("appReleaseKeyPassword")
+        if (!missing.isEmpty()) {
+            throw new GradleException(
+                    "Release signing is not configured; missing: ${missing.join(', ')}. " +
+                    "Use the documented public-release secrets, or build assembleDebug for local bootstrap.")
+        }
+        if (!releaseKeystore.isFile()) {
+            throw new GradleException(
+                    "Release keystore does not exist: ${releaseKeystore}. " +
+                    "Provide a valid appReleaseKeystore path before packaging a release.")
+        }
+    }
+}
+
+def releasePackagingTasks = ["assembleRelease", "bundleRelease", "packageRelease"]
+tasks.matching { releasePackagingTasks.contains(it.name) }.configureEach {
+    dependsOn verifyReleaseSigning
 }
 
 dependencies {

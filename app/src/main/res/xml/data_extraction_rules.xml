@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="file" path="taishan-dictionary.v1.json" />
+        <exclude domain="file" path="taishan-recordings/" />
+        <exclude domain="file" path="result-pages/" />
+        <exclude domain="file" path="*.bak" />
+        <exclude domain="file" path="*.new" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="taishan-dictionary.v1.json" />
+        <exclude domain="file" path="taishan-recordings/" />
+        <exclude domain="file" path="result-pages/" />
+        <exclude domain="file" path="*.bak" />
+        <exclude domain="file" path="*.new" />
+    </device-transfer>
+</data-extraction-rules>

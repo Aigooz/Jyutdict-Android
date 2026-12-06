@@ -81,7 +81,7 @@ import androidx.appcompat.widget.AppCompatEditText;
  * app 的主頁面，包含一個查詢結果的 fragment
  */
 public class MainActivity extends LocalizedActivity {
-    private static final String TAG = "`MainActivity";
+    private static final String TAG = "MainActivity";
     private static final String URL_API_ROOT = "https://jyutdict.org/api/v1.0/";
     private static final String SHEET_HEADER_CACHE_KEY = "main_sheet_header_v1";
     private static final String LOCATION_HEADER_CACHE_KEY = "main_location_header_v1";
@@ -786,7 +786,7 @@ public class MainActivity extends LocalizedActivity {
                                     state.responseBody,
                                     state.request.responseMode);
                         } catch (JSONException | RuntimeException exception) {
-                            Log.e(TAG, "Unable to parse search response", exception);
+                            logFailure("search_response_parse_failed", exception);
                             ToastUtil.msg(this, getString(R.string.error_tips_data));
                             resultFragment.showParseError();
                         }
@@ -833,6 +833,11 @@ public class MainActivity extends LocalizedActivity {
                 ToastUtil.msg(this, getString(R.string.error_tips_network_out_of_time));
                 break;
         }
+    }
+
+    private static void logFailure(String event, Throwable exception) {
+        String type = exception == null ? "none" : exception.getClass().getSimpleName();
+        Log.w(TAG, event + " type=" + type);
     }
 
     private static int validationMessage(SearchRequestFactory.ValidationError error) {
@@ -896,7 +901,8 @@ public class MainActivity extends LocalizedActivity {
             }
             return true;
         } catch (JSONException | RuntimeException exception) {
-            Log.e(TAG, "Unable to parse " + (sheet ? "sheet" : "location") + " header", exception);
+            logFailure(sheet ? "sheet_header_parse_failed" : "location_header_parse_failed",
+                    exception);
             return false;
         }
     }
@@ -1077,8 +1083,12 @@ public class MainActivity extends LocalizedActivity {
             clearWatchdog();
             inFlight = false;
             needsRefresh = true;
-            if (error != null) Log.w(TAG, (sheet ? "Sheet" : "Location")
-                    + " header request failed: " + error);
+            if (error != null) {
+                String errorType = error instanceof Throwable
+                        ? ((Throwable) error).getClass().getSimpleName() : "request_error";
+                Log.w(TAG, (sheet ? "sheet_header_request_failed type="
+                        : "location_header_request_failed type=") + errorType);
+            }
             scheduleRetry();
             updateHeaderLoadingStatus();
         }
@@ -1463,12 +1473,20 @@ public class MainActivity extends LocalizedActivity {
         CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
         if (selected == null) return;
         intent.removeExtra(Intent.EXTRA_PROCESS_TEXT);
-        String query = selected.toString().replaceAll("\\s+", " ").trim();
+        String query = normalizeSharedText(selected);
         if (query.isEmpty()) return;
-        if (query.length() > MAX_SHARED_TEXT_LENGTH) {
-            query = query.substring(0, MAX_SHARED_TEXT_LENGTH).trim();
-        }
         search(query, QUERYING_CHARA);
+    }
+
+    static String normalizeSharedText(@NonNull CharSequence source) {
+        int end = 0;
+        int codePoints = 0;
+        while (end < source.length() && codePoints < MAX_SHARED_TEXT_LENGTH) {
+            int value = Character.codePointAt(source, end);
+            end += Character.charCount(value);
+            codePoints++;
+        }
+        return source.subSequence(0, end).toString().replaceAll("\\s+", " ").trim();
     }
 
     @Override

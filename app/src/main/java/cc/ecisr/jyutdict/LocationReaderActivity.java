@@ -37,7 +37,6 @@ public class LocationReaderActivity extends LocalizedActivity {
     private static final String EXTRA_SHEET_STATISTIC = "sheet_statistic";
     private static final String MODE_ARTICLE = "article";
     private static final String MODE_PHONOLOGY = "phonology";
-    private static final String STATE_WEB_VIEW = "reader_web_view";
     private static final String STATE_PHONOLOGY_SCROLL = "phonology_scroll";
     private static final long ARTICLE_CACHE_MAX_AGE = 24L * 60L * 60L * 1000L;
     private static final long PHONOLOGY_CACHE_FALLBACK_MAX_AGE =
@@ -99,25 +98,11 @@ public class LocationReaderActivity extends LocalizedActivity {
         configureWebView();
         boolean restoredRequestInFlight = savedInstanceState != null
                 && savedInstanceState.getBoolean(STATE_LOADING);
-        boolean restoredWebView = savedWebViewHasContent(savedInstanceState, restoredRequestInFlight);
         binding.readerError.setOnClickListener(v -> load(true));
-        if (restoredWebView) {
-            if (MODE_PHONOLOGY.equals(mode)) {
-                phonologyScrollLeft = savedInstanceState.getInt(STATE_PHONOLOGY_SCROLL, 0);
-            }
-            MotionUtil.showOnly(binding.readerStateContainer, binding.readerWebView,
-                    binding.readerProgress, binding.readerError, binding.readerWebView);
-        } else {
-            load(restoredRequestInFlight);
+        if (savedInstanceState != null && MODE_PHONOLOGY.equals(mode)) {
+            phonologyScrollLeft = savedInstanceState.getInt(STATE_PHONOLOGY_SCROLL, 0);
         }
-    }
-
-    private boolean savedWebViewHasContent(Bundle savedInstanceState,
-                                           boolean restoredRequestInFlight) {
-        if (savedInstanceState == null || restoredRequestInFlight) return false;
-        Bundle webViewState = savedInstanceState.getBundle(STATE_WEB_VIEW);
-        return webViewState != null
-                && binding.readerWebView.restoreState(webViewState) != null;
+        load(restoredRequestInFlight);
     }
 
     private void configureWebView() {
@@ -171,9 +156,10 @@ public class LocationReaderActivity extends LocalizedActivity {
                     : ARTICLE_CACHE_MAX_AGE;
             String cached = DiskTextCache.readFresh(this, cacheKey(), maxAge);
             if (cached != null) {
-                loading = false;
-                showResponse(cached);
-                return;
+                if (showResponse(cached)) {
+                    loading = false;
+                    return;
+                }
             }
         }
 
@@ -193,21 +179,38 @@ public class LocationReaderActivity extends LocalizedActivity {
         request.enqueue(url.build(), new HttpUtil.Callback() {
             @Override
             public void onSuccess(String body) {
-                loading = false;
                 if (isFinishing() || isDestroyed()) return;
-                DiskTextCache.write(LocationReaderActivity.this, cacheKey(), body);
-                showResponse(body);
+                if (showResponse(body)) {
+                    loading = false;
+                    DiskTextCache.write(LocationReaderActivity.this, cacheKey(), body);
+                    return;
+                }
+                showStaleOrError(R.string.error_tips_data);
             }
 
             @Override
             public void onFailure(HttpUtil.RequestError error) {
-                loading = false;
                 if (isFinishing() || isDestroyed()) return;
-                String stale = DiskTextCache.readAny(LocationReaderActivity.this, cacheKey());
-                if (stale == null) showError(R.string.info_load_error_retry);
-                else showResponse(stale);
+                int message = !MODE_PHONOLOGY.equals(mode)
+                        && error != null
+                        && error.kind() == HttpUtil.ErrorKind.HTTP
+                        && (error.statusCode() == 404 || error.statusCode() == 410)
+                        ? R.string.location_article_unavailable
+                        : R.string.info_load_error_retry;
+                showStaleOrError(message);
             }
         });
+    }
+
+    private void showStaleOrError(int errorMessage) {
+        String stale = DiskTextCache.readAny(this, cacheKey());
+        if (stale != null && showResponse(stale)) {
+            loading = false;
+            return;
+        }
+        if (stale != null) DiskTextCache.remove(this, cacheKey());
+        loading = false;
+        showError(errorMessage);
     }
 
     private String cacheKey() {
@@ -216,7 +219,7 @@ public class LocationReaderActivity extends LocalizedActivity {
                 : "location_article_" + locationName;
     }
 
-    private void showResponse(String raw) {
+    private boolean showResponse(String raw) {
         try {
             JSONObject response = new JSONObject(raw);
             String html;
@@ -225,8 +228,7 @@ public class LocationReaderActivity extends LocalizedActivity {
             } else {
                 JSONObject article = response.optJSONObject("article");
                 if (article == null || article.optString("content", "").isEmpty()) {
-                    showError(R.string.location_article_unavailable);
-                    return;
+                    return false;
                 }
                 html = MarkdownUtil.toHtml(
                         article.optString("content", ""),
@@ -239,6 +241,7 @@ public class LocationReaderActivity extends LocalizedActivity {
             if (MODE_PHONOLOGY.equals(mode)) {
                 htmlToLoad = PhonologyHtmlRenderer.withScrollLeft(html, phonologyScrollLeft);
             }
+            if (htmlToLoad == null || htmlToLoad.isEmpty()) return false;
             binding.readerWebView.loadDataWithBaseURL(
                     "https://jyutdict.org/",
                     htmlToLoad,
@@ -248,8 +251,9 @@ public class LocationReaderActivity extends LocalizedActivity {
             );
             MotionUtil.showOnly(binding.readerStateContainer, binding.readerWebView,
                     binding.readerProgress, binding.readerError, binding.readerWebView);
-        } catch (JSONException e) {
-            showError(R.string.error_tips_data);
+            return true;
+        } catch (JSONException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -264,9 +268,6 @@ public class LocationReaderActivity extends LocalizedActivity {
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         outState.putBoolean(STATE_LOADING, loading);
         if (binding != null) {
-            Bundle webViewState = new Bundle();
-            binding.readerWebView.saveState(webViewState);
-            outState.putBundle(STATE_WEB_VIEW, webViewState);
             outState.putInt(STATE_PHONOLOGY_SCROLL, phonologyScrollLeft);
         }
         super.onSaveInstanceState(outState);

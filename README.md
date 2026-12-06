@@ -4,7 +4,9 @@
 
 本仓库由 [Aigooz](https://github.com/Aigooz) 维护，基于原项目修改，非原作者官方发行版。沿用 [MIT 许可证](LICENSE)，完整保留原作者版权声明。内容来源及许可边界见 [NOTICE.md](NOTICE.md)。
 
-- [下载安装包](https://github.com/Aigooz/Jyutdict-Android/releases/latest)：选择 `Yueci-Android-dual-debug.apk`，无需登录、授权码或密钥。
+当前发布版本：`0.8.32`。
+
+- [下载安装包](https://github.com/Aigooz/Jyutdict-Android/releases/latest)：选择 `Yueci-Android-dual-release.apk`，无需登录、授权码或密钥。
 - [公开源码](https://github.com/Aigooz/Jyutdict-Android) 与 [问题反馈](https://github.com/Aigooz/Jyutdict-Android/issues)。
 - 应用 ID 为 `cc.ecisr.jyutdict.dual`，可与原版共存；发布安装包沿用本分支既有签名，可覆盖此前双开版本。
 - 更新由 App 前台及 Android 定期任务检查；后台时效受系统省电、网络和通知权限影响。
@@ -36,9 +38,23 @@ chmod +x gradlew
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Windows 使用 `gradlew.bat`。在 Android Studio 配置 SDK，或在未跟踪的 `local.properties` 中设置 `sdk.dir`。APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。自编译默认使用自己的调试签名，不能覆盖安装维护者签名的版本；发布正式更新需使用同一私有签名，不得提交签名文件。
+Windows 使用 `gradlew.bat`。在 Android Studio 配置 SDK，或在未跟踪的 `local.properties` 中设置 `sdk.dir`。无需发布密钥的本地 bootstrap 构建只应使用 debug 变体，APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。自编译的 debug APK 使用本机调试签名，不能覆盖安装维护者签名的版本。Gradle 9.5 在 Windows 非 ASCII 工作区路径下可能无法把测试类加入 worker 类路径；遇到统一的 `ClassNotFoundException` 时，请把工作区放在纯 ASCII 路径后重试，公开 CI 不受此限制。
 
-维护者推送 `master` 后，GitHub Actions 测试、构建并向**当前公开仓库**发布 Release。构建号为 `1000 + github.run_number`，新仓库必须从高于既有渠道的构建号继续。仓库 Secret `ANDROID_DEBUG_KEYSTORE_B64` 仅供 CI 签名；Release 使用 GitHub 自动提供的 `GITHUB_TOKEN`，用户端不需要任何令牌。Fork 后须配置自己的签名及 `appUpdateRepo`，不能沿用本维护分支的签名指纹检查。
+正式 release 必须通过 `appReleaseKeystore`、`appReleaseStorePassword`、`appReleaseKeyAlias`、`appReleaseKeyPassword` 四项配置私有签名，建议从环境变量传入：
+
+```sh
+ORG_GRADLE_PROJECT_appReleaseKeystore=/path/to/release.keystore \
+ORG_GRADLE_PROJECT_appReleaseStorePassword='...' \
+ORG_GRADLE_PROJECT_appReleaseKeyAlias='...' \
+ORG_GRADLE_PROJECT_appReleaseKeyPassword='...' \
+./gradlew :app:assembleRelease
+```
+
+缺少密钥或任一密码参数时，`assembleRelease` 会明确失败，不会生成未签名或 debug 发布包。签名文件、密码和 base64 内容均不得提交。
+
+维护者推送 `master` 后，GitHub Actions 测试、构建并向**当前公开仓库**发布 Release。构建号为 `1000 + github.run_number`，新仓库必须从高于既有渠道的构建号继续。仓库必须配置 Secret `ANDROID_RELEASE_KEYSTORE_B64`、`ANDROID_RELEASE_STORE_PASSWORD`、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_KEY_PASSWORD`，以及仓库变量 `ANDROID_SIGNING_CERT_SHA256`；任一配置缺失或证书指纹格式错误都会在构建前失败，旧调试密钥 Secret 不再读取，也没有默认签名回退。Fork 后还应在 `gradle.properties` 配置自己的 `appUpdateRepo`。
+
+公开 workflow 只构建 `assembleRelease`，先校验最终 APK 的 applicationId、versionName、versionCode、签名证书和 `debuggable=false`，再创建 draft Release，上传 `Yueci-Android-dual-release.apk` 与 `SHA256SUMS` 后复核下载内容，最后一次性发布并设为 latest。重跑同一构建号会复用或完成 draft，已完整发布的 Release 不会重复上传或产生缺资产的 latest。Release 使用 GitHub 自动提供的 `GITHUB_TOKEN`，用户端不需要任何令牌。
 
 本公开分支保留上游历史；因旧私有分支含未授权公开的数据，新增功能以整理后的提交接在上游之后，不公开旧私有历史。后续代码直接在本公开仓库持续维护，不需要向两个仓库重复推送。
 
@@ -53,6 +69,19 @@ API 基於 [API List](https://www.jyutdict.org/api/)
 可檢索：通語字+音和泛粵字表中的錔字+綜合音+各地音（若有）+釋義，詳見 [關於泛粵典](https://www.jyutdict.org/about)。
 
 ## 版本歷史
+
+### v0.8.32
+
+- 当前公开版本；保持既有应用 ID 与更新证书，可覆盖安装此前的双开版本
+- 更新下载增加大小、SHA-256、包名、签名、版本码、目标提交和超时校验，并完善取消、重试及安装确认流程
+- 本机词库导入改为有界流式解析和原子替换；大结果改用磁盘缓存，补充备份排除规则
+- 修正请求竞态、旧结果残留、地区排序、录音文件碰撞和缓存回收问题
+- 公开发布改为不可调试的 release 构建，资产复核通过后才原子设为 latest
+
+### v0.8.31
+
+- 上一公开测试版本
+- 该版仍发布调试构建 APK；0.8.32 起改用不可调试的 release 构建并沿用同一更新证书
 
 ### v0.8.24
 

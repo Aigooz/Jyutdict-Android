@@ -34,6 +34,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 import cc.ecisr.jyutdict.databinding.FragmentResultBinding;
 import cc.ecisr.jyutdict.pronunciation.PronunciationResultParser;
@@ -48,13 +51,13 @@ import cc.ecisr.jyutdict.struct.EntrySetting;
 import cc.ecisr.jyutdict.struct.GeneralCharacterManager;
 import cc.ecisr.jyutdict.utils.ColorUtil;
 import cc.ecisr.jyutdict.utils.ChineseTextConverter;
-import cc.ecisr.jyutdict.utils.DiskTextCache;
 import cc.ecisr.jyutdict.utils.HttpUtil;
 import cc.ecisr.jyutdict.utils.ImmersiveBarUtil;
 import cc.ecisr.jyutdict.utils.JyutpingAudioCatalog;
 import cc.ecisr.jyutdict.utils.PronunciationPlayer;
 import cc.ecisr.jyutdict.utils.PronunciationOption;
 import cc.ecisr.jyutdict.utils.MotionUtil;
+import cc.ecisr.jyutdict.utils.ResultPageStore;
 import cc.ecisr.jyutdict.utils.ThemeUtil;
 import cc.ecisr.jyutdict.widget.LocationClickSpan;
 import cc.ecisr.jyutdict.widget.LocationLabelSpan;
@@ -68,9 +71,10 @@ public class ResultFragment extends Fragment {
     private static final String STATE_RAW = "received_data";
     private static final String STATE_RAW_CACHE_KEY = "received_data_cache_key";
     private static final String STATE_MODE = "received_mode";
-    private static final String RESULT_STATE_CACHE = "result-page";
+    static final String STATE_REBUILD_REQUIRED = "result_rebuild_required";
+    private static final String RESULT_STATE_CACHE_PREFIX = "result-page-";
     /** Payloads above this size go to disk instead of the saved-state Bundle. */
-    private static final int INLINE_STATE_LIMIT = 200_000;
+    static final int INLINE_STATE_LIMIT = 200_000;
 
     private RecyclerView mRvMain;
     private FragmentResultBinding binding;
@@ -82,9 +86,10 @@ public class ResultFragment extends Fragment {
     private boolean resultRevealRunning;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService parseExecutor = Executors.newSingleThreadExecutor();
-    private long parseToken;
+    private volatile long parseToken;
 
     private String rawReceivedData;
+    private String rawReceivedDataCacheKey;
     int receivedMode = QUERYING_CHARA;
     private DictionaryRecordStore recordStore;
     @Nullable private ResultCountListener resultCountListener;
@@ -117,6 +122,10 @@ public class ResultFragment extends Fragment {
             rawReceivedData = restoreSavedResult(savedInstanceState);
         }
         if (rawReceivedData != null && !rawReceivedData.isEmpty()) refreshResult();
+        else if (savedInstanceState != null
+                && savedInstanceState.getBoolean(STATE_REBUILD_REQUIRED, false)) {
+            applyResultViewState(ResultViewState.parseError());
+        }
         else applyResultViewState(ResultViewState.initial());
         return binding.getRoot();
     }
@@ -126,8 +135,11 @@ public class ResultFragment extends Fragment {
         String cacheKey = savedInstanceState.getString(STATE_RAW_CACHE_KEY);
         Context context = getContext();
         String cached = cacheKey == null || context == null ? null
-                : DiskTextCache.readAny(context, cacheKey);
-        if (cached != null && !cached.isEmpty()) return cached;
+                : ResultPageStore.readAny(context, cacheKey);
+        if (cached != null && !cached.isEmpty()) {
+            rawReceivedDataCacheKey = cacheKey;
+            return cached;
+        }
         return savedInstanceState.getString(STATE_RAW);
     }
 
@@ -136,18 +148,33 @@ public class ResultFragment extends Fragment {
         Log.d(TAG, "onSaveInstanceState: " + System.identityHashCode(this));
         super.onSaveInstanceState(outState);
         outState.putInt(STATE_MODE, receivedMode);
-        if (rawReceivedData == null || rawReceivedData.isEmpty()) return;
-        if (rawReceivedData.length() <= INLINE_STATE_LIMIT) {
-            outState.putString(STATE_RAW, rawReceivedData);
+        saveRawResultState(outState, rawReceivedData, rawReceivedDataCacheKey);
+    }
+
+    /**
+     * Keeps large responses out of the Binder transaction. Disk I/O is completed by the
+     * parse worker before this method runs, so the main thread only writes a cache key.
+     */
+    static void saveRawResultState(
+            @NonNull Bundle outState,
+            @Nullable String raw,
+            @Nullable String cacheKey) {
+        clearSavedRawResultState(outState);
+        if (raw == null || raw.isEmpty()) return;
+        if (raw.length() <= INLINE_STATE_LIMIT) {
+            outState.putString(STATE_RAW, raw);
             return;
         }
-        // Wide sheet queries exceed the Binder transaction budget; keep them off the Bundle.
-        Context context = getContext();
-        if (context != null && DiskTextCache.write(context, RESULT_STATE_CACHE, rawReceivedData)) {
-            outState.putString(STATE_RAW_CACHE_KEY, RESULT_STATE_CACHE);
-        } else {
-            outState.putString(STATE_RAW, rawReceivedData);
+        if (cacheKey != null && !cacheKey.isEmpty()) {
+            outState.putString(STATE_RAW_CACHE_KEY, cacheKey);
         }
+        outState.putBoolean(STATE_REBUILD_REQUIRED, true);
+    }
+
+    static void clearSavedRawResultState(@NonNull Bundle outState) {
+        outState.remove(STATE_RAW);
+        outState.remove(STATE_RAW_CACHE_KEY);
+        outState.remove(STATE_REBUILD_REQUIRED);
     }
 
     @Override
@@ -179,6 +206,7 @@ public class ResultFragment extends Fragment {
     }
 
     public void beginLoading() {
+        invalidateRawResultState();
         if (mRvMain == null) return;
         ResultViewState state = ResultViewState.loading();
         hideEmptyState();
@@ -247,17 +275,24 @@ public class ResultFragment extends Fragment {
         if (context == null) return;
         PronunciationPlayer.stop();
         final long token = ++parseToken;
+        final Context appContext = context.getApplicationContext();
+        String previousCacheKey = rawReceivedDataCacheKey;
         rawReceivedData = jsonString;
+        rawReceivedDataCacheKey = null;
+        clearRawCacheKey(appContext, previousCacheKey);
         receivedMode = queryObjectWhat;
         if (resultAdapter != null) resultAdapter.configureRecords(recordStore, queryObjectWhat);
         parseExecutor.execute(() -> {
             try {
                 ArrayList<ResultItemAdapter.ResultInfo> parsedItems =
-                        parseJsonValidated(jsonString, queryObjectWhat,
-                                context.getApplicationContext());
+                        parseJsonValidated(jsonString, queryObjectWhat, appContext);
+                String preparedCacheKey = token == parseToken
+                        ? prepareRawResultCache(appContext, jsonString)
+                        : null;
                 mainHandler.post(() -> {
                     if (token != parseToken || !isAdded() || resultAdapter == null
                             || getView() == null) return;
+                    rawReceivedDataCacheKey = preparedCacheKey;
                     resultAdapter.replaceItems(parsedItems);
                     publishResultViews(revealNewResult);
                     if (resultCountListener != null) {
@@ -268,6 +303,7 @@ public class ResultFragment extends Fragment {
                 Log.e(TAG, "Unable to parse result", exception);
                 mainHandler.post(() -> {
                     if (token == parseToken && isAdded() && emptyState != null) {
+                        invalidateRawResultState();
                         showParseError();
                     }
                 });
@@ -276,35 +312,78 @@ public class ResultFragment extends Fragment {
     }
 
     public void showParseError() {
+        invalidateRawResultState();
         if (emptyState == null) return;
         applyResultViewState(ResultViewState.parseError());
     }
 
     public void showNetworkError() {
+        invalidateRawResultState();
         if (emptyState == null) return;
         applyResultViewState(ResultViewState.networkError());
     }
 
     public void showRequestError(@Nullable HttpUtil.RequestError error) {
+        invalidateRawResultState();
         if (emptyState == null) return;
         applyResultViewState(ResultViewState.requestError(error));
     }
 
     /** Clears stale rows when local validation prevents a new request from being sent. */
     public void showInvalidRequest() {
+        invalidateRawResultState();
         if (emptyState == null) return;
-        rawReceivedData = null;
-        Context context = getContext();
-        if (context != null) DiskTextCache.remove(context.getApplicationContext(),
-                RESULT_STATE_CACHE);
-        cancelPendingParse();
         applyResultViewState(ResultViewState.invalidRequestError());
         if (resultCountListener != null) resultCountListener.onResultCount(0);
     }
 
-    private void cancelPendingParse() {
+    private void invalidateRawResultState() {
         ++parseToken;
+        String cacheKey = rawReceivedDataCacheKey;
+        rawReceivedData = null;
+        rawReceivedDataCacheKey = null;
+        Context context = getContext();
+        if (context != null) {
+            Context appContext = context.getApplicationContext();
+            clearRawCacheKey(appContext, cacheKey);
+        }
         if (resultAdapter != null) resultAdapter.clearItems();
+    }
+
+    private static void clearRawCacheKey(Context context, @Nullable String cacheKey) {
+        if (context != null && cacheKey != null && !cacheKey.isEmpty()) {
+            ResultPageStore.remove(context, cacheKey);
+        }
+    }
+
+    @Nullable
+    private static String prepareRawResultCache(Context context, String raw) {
+        if (raw.length() <= INLINE_STATE_LIMIT) return null;
+        String key = rawResultCacheKey(raw);
+        return ResultPageStore.write(context, key, raw) ? key : null;
+    }
+
+    static String rawResultCacheKey(String raw) {
+        byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256")
+                    .digest(raw.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException exception) {
+            long hash = 0xcbf29ce484222325L;
+            for (int index = 0; index < raw.length(); index++) {
+                hash ^= raw.charAt(index);
+                hash *= 0x100000001b3L;
+            }
+            return RESULT_STATE_CACHE_PREFIX + Long.toUnsignedString(hash, 16)
+                    + "-" + raw.length();
+        }
+        StringBuilder key = new StringBuilder(RESULT_STATE_CACHE_PREFIX.length()
+                + digest.length * 2);
+        key.append(RESULT_STATE_CACHE_PREFIX);
+        for (byte value : digest) {
+            key.append(String.format("%02x", value & 0xff));
+        }
+        return key.toString();
     }
 
     private ArrayList<ResultItemAdapter.ResultInfo> parseJsonValidated(

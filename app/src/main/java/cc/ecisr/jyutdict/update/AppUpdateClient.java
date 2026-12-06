@@ -8,12 +8,10 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -33,7 +31,8 @@ public final class AppUpdateClient {
             "^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:[-+].*)?$",
             Pattern.CASE_INSENSITIVE);
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
-    private static final int MAX_RESPONSE_CHARS = 4_000_000;
+    private static final int MAX_RESPONSE_BYTES = 4_000_000;
+    private static final long MAX_RESPONSE_DURATION_MS = 30_000L;
     private static volatile Handler mainHandler;
 
     public record ReleaseInfo(
@@ -101,6 +100,9 @@ public final class AppUpdateClient {
         UpdateSettings.clearLegacyToken(context);
         HttpURLConnection connection = null;
         try {
+            long deadline = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+                            MAX_RESPONSE_DURATION_MS);
             connection = open(
                     "https://api.github.com/repos/" + BuildConfig.UPDATE_REPO
                             + "/releases?per_page=20",
@@ -114,7 +116,13 @@ public final class AppUpdateClient {
                 throw new UpdateException(context.getString(
                         cc.ecisr.jyutdict.R.string.version_status_http_error, status));
             }
-            ReleaseInfo info = selectBestRelease(new JSONArray(readBody(connection.getInputStream())));
+            long responseLength = UpdateTransferPolicy.contentLength(
+                    connection.getHeaderField("Content-Length"));
+            if (responseLength > MAX_RESPONSE_BYTES) {
+                throw new UpdateException("Release response exceeds the size limit");
+            }
+            ReleaseInfo info = selectBestRelease(
+                    new JSONArray(readBody(connection.getInputStream(), deadline)));
             if (info == null) {
                 throw new UpdateException(
                         context.getString(cc.ecisr.jyutdict.R.string.version_status_failed));
@@ -232,30 +240,29 @@ public final class AppUpdateClient {
 
     private static HttpURLConnection open(String url, String accept)
             throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(20000);
-        connection.setUseCaches(false);
-        connection.setRequestProperty("Accept", accept);
-        connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-        connection.setRequestProperty("User-Agent", "Jyutdict-Android-Update");
-        return connection;
+        return UpdateHttp.open(url, accept, true, null, 8000, 20000);
     }
 
-    private static String readBody(InputStream stream) throws Exception {
-        StringBuilder result = new StringBuilder();
-        try (InputStream input = stream;
-             InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8);
-             BufferedReader buffered = new BufferedReader(reader)) {
-            String line;
-            while ((line = buffered.readLine()) != null) {
-                result.append(line).append('\n');
-                if (result.length() > MAX_RESPONSE_CHARS) {
-                    throw new IOException("Release list exceeded " + MAX_RESPONSE_CHARS + " characters");
+    static String readBody(InputStream stream, long deadlineNanos) throws Exception {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        try (InputStream input = stream) {
+            int length;
+            while ((length = input.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new java.io.InterruptedIOException("Release request cancelled");
                 }
+                if (deadlineNanos - System.nanoTime() <= 0) {
+                    throw new IOException("Release response exceeded the time limit");
+                }
+                if (result.size() > MAX_RESPONSE_BYTES - length) {
+                    throw new IOException(
+                            "Release response exceeded " + MAX_RESPONSE_BYTES + " bytes");
+                }
+                result.write(buffer, 0, length);
             }
         }
-        return result.toString();
+        return result.toString(StandardCharsets.UTF_8.name());
     }
 
     private static final class UpdateException extends Exception {

@@ -12,56 +12,282 @@ concurrency:
   group: android-public-release
   cancel-in-progress: false
 
+env:
+  RELEASE_APK: Yueci-Android-dual-release.apk
+  CHECKSUM_FILE: SHA256SUMS
+
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: 21
-      - name: Restore existing update signing key
+      - name: Validate release signing configuration
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          RELEASE_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo 'Configure ANDROID_DEBUG_KEYSTORE_B64 before publishing updates.' >&2
+          set -euo pipefail
+          missing=()
+          for name in RELEASE_KEYSTORE_B64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS \
+              RELEASE_KEY_PASSWORD RELEASE_SIGNING_CERT_SHA256; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing required release configuration: %s\n' "${missing[*]}" >&2
             exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/update.keystore"
-      - name: Test and build
+
+          expected_signer="$(printf '%s' "$RELEASE_SIGNING_CERT_SHA256" \
+            | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$expected_signer" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'ANDROID_SIGNING_CERT_SHA256 must be one SHA-256 fingerprint.' >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_STORE_PASSWORD$RELEASE_KEY_ALIAS$RELEASE_KEY_PASSWORD" \
+              == *$'\n'* ]]; then
+            echo 'Signing passwords and aliases must be single-line values.' >&2
+            exit 1
+          fi
+
+          umask 077
+          printf '%s' "$RELEASE_KEYSTORE_B64" \
+            | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          if [[ ! -s "$RUNNER_TEMP/release.keystore" ]]; then
+            echo 'The decoded release keystore is empty.' >&2
+            exit 1
+          fi
+          if ! keytool -certreq -alias "$RELEASE_KEY_ALIAS" \
+              -keystore "$RUNNER_TEMP/release.keystore" \
+              -storepass "$RELEASE_STORE_PASSWORD" \
+              -keypass "$RELEASE_KEY_PASSWORD" \
+              -file "$RUNNER_TEMP/release.csr" >/dev/null 2>&1; then
+            echo 'The release keystore, passwords, or key alias are invalid.' >&2
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/release.csr"
+          {
+            echo "ORG_GRADLE_PROJECT_appReleaseKeystore=$RUNNER_TEMP/release.keystore"
+            printf 'ORG_GRADLE_PROJECT_appReleaseStorePassword=%s\n' \
+              "$RELEASE_STORE_PASSWORD"
+            printf 'ORG_GRADLE_PROJECT_appReleaseKeyAlias=%s\n' "$RELEASE_KEY_ALIAS"
+            printf 'ORG_GRADLE_PROJECT_appReleaseKeyPassword=%s\n' \
+              "$RELEASE_KEY_PASSWORD"
+            echo "EXPECTED_SIGNER_SHA256=$expected_signer"
+          } >> "$GITHUB_ENV"
+      - name: Test and build signed release
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          build=$((1000 + ${{ github.run_number }}))
+          build=$((1000 + RUN_NUMBER))
+          version_name="$(sed -n 's/^appVersionName=//p' gradle.properties | tr -d '\r')"
           echo "UPDATE_BUILD=$build" >> "$GITHUB_ENV"
-          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain \
-            "-PappUpdateBuild=$build" \
-            "-PappDebugKeystore=$RUNNER_TEMP/update.keystore"
-      - name: Verify certificate and public package
+          echo "APP_VERSION=$version_name" >> "$GITHUB_ENV"
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease \
+            --console=plain "-PappUpdateBuild=$build"
+      - name: Verify release APK
         run: |
-          tools="$ANDROID_HOME/build-tools/37.0.0"
-          report=$("$tools/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)
-          printf '%s\n' "$report"
-          printf '%s\n' "$report" | grep -Fq \
-            'certificate SHA-256 digest: d9186624cfa4575aa965b67164fd473737acb6d633a249740532901b4876fdfd'
-          if unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -Fq 'assets/taishan-dictionary.v1.json'; then
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/verify-release-apk.sh" <<'VERIFY_APK'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          apk="${1:?APK path is required}"
+          if [[ ! -f "$apk" ]]; then
+            echo "Release APK not found at $apk" >&2
+            exit 1
+          fi
+
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$android_home" || ! -d "$android_home/build-tools" ]]; then
+            echo 'Android SDK build-tools were not found.' >&2
+            exit 1
+          fi
+          tool_dir=""
+          while IFS= read -r candidate; do
+            if [[ -x "$candidate/aapt2" && -x "$candidate/apksigner" ]]; then
+              tool_dir="$candidate"
+            fi
+          done < <(find "$android_home/build-tools" -mindepth 1 -maxdepth 1 -type d \
+            | sort -V)
+          if [[ -z "$tool_dir" ]]; then
+            echo 'No usable aapt2/apksigner pair was found in Android build-tools.' >&2
+            exit 1
+          fi
+
+          version_name="$(sed -n 's/^appVersionName=//p' gradle.properties | tr -d '\r')"
+          app_id_suffix="$(sed -n 's/^appApplicationIdSuffix=//p' \
+            gradle.properties | tr -d '\r')"
+          if [[ ! "$version_name" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Invalid appVersionName in gradle.properties: $version_name" >&2
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          expected_version_name="$version_name"
+          expected_version_code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          expected_application_id="cc.ecisr.jyutdict${app_id_suffix}"
+
+          badging="$("$tool_dir/aapt2" dump badging "$apk")"
+          actual_application_id="$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n1)"
+          actual_version_code="$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" | head -n1)"
+          actual_version_name="$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n1)"
+          if [[ "$actual_application_id" != "$expected_application_id" ]]; then
+            echo "Unexpected applicationId: $actual_application_id" >&2
+            exit 1
+          fi
+          if [[ "$actual_version_code" != "$expected_version_code" ]]; then
+            echo "Unexpected versionCode: $actual_version_code" >&2
+            exit 1
+          fi
+          if [[ "$actual_version_name" != "$expected_version_name" ]]; then
+            echo "Unexpected versionName: $actual_version_name" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$badging" | grep -Fq 'application-debuggable'; then
+            echo 'Release APK is debuggable.' >&2
+            exit 1
+          fi
+
+          signature_report="$("$tool_dir/apksigner" verify --print-certs "$apk")"
+          signer_count="$(printf '%s\n' "$signature_report" \
+            | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest:.*/present/p' \
+            | wc -l | tr -d ' ')"
+          actual_signer="$(printf '%s\n' "$signature_report" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n1 | tr '[:upper:]' '[:lower:]')"
+          expected_signer="$(printf '%s' "${EXPECTED_SIGNER_SHA256:-}" \
+            | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [[ "$signer_count" != "1" || ! "$expected_signer" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Expected exactly one signer and one fingerprint; got $signer_count." >&2
+            exit 1
+          fi
+          if [[ "$actual_signer" != "$expected_signer" ]]; then
+            echo "Unexpected signing certificate: $actual_signer" >&2
+            exit 1
+          fi
+
+          if unzip -Z1 "$apk" | grep -Fxq 'assets/taishan-dictionary.v1.json'; then
             echo 'Unlicensed book dataset must not be distributed.' >&2
             exit 1
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk Yueci-Android-dual-debug.apk
-          sha256sum Yueci-Android-dual-debug.apk > SHA256SUMS
-      - name: Publish public release
+          VERIFY_APK
+          chmod +x "$RUNNER_TEMP/verify-release-apk.sh"
+          apk="app/build/outputs/apk/release/app-release.apk"
+          "$RUNNER_TEMP/verify-release-apk.sh" "$apk"
+          cp "$apk" "$RELEASE_APK"
+          sha256sum "$RELEASE_APK" > "$CHECKSUM_FILE"
+      - name: Publish release atomically
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version=$(sed -n 's/^appVersionName=//p' gradle.properties | tr -d '\r')
-          gh release create "build-$UPDATE_BUILD" \
-            Yueci-Android-dual-debug.apk SHA256SUMS \
-            --target "$GITHUB_SHA" \
-            --title "粤辞 $version build $UPDATE_BUILD" \
-            --notes-file docs/release-notes.md --latest
+          set -euo pipefail
+          tag="build-$UPDATE_BUILD"
+          title="粤辞 $APP_VERSION build $UPDATE_BUILD"
+          release_json="$RUNNER_TEMP/release.json"
+          expected_assets_filter='
+            (.assets | length) == 2 and
+            ([.assets[].name] | sort) == ([$apk, $sums] | sort)
+          '
+
+          require_release_target() {
+            actual_target="$(jq -r '.targetCommitish // ""' "$release_json")"
+            if [[ "$actual_target" != "$GITHUB_SHA" ]]; then
+              echo "Release $tag targets $actual_target, expected $GITHUB_SHA." >&2
+              exit 1
+            fi
+          }
+
+          require_release_assets() {
+            if ! jq -e --arg apk "$RELEASE_APK" --arg sums "$CHECKSUM_FILE" \
+                "$expected_assets_filter" "$release_json" >/dev/null; then
+              echo "Release $tag is incomplete or contains unexpected assets." >&2
+              exit 1
+            fi
+          }
+
+          if gh release view "$tag" \
+              --json isDraft,assets,url,targetCommitish > "$release_json"; then
+            require_release_target
+            if [[ "$(jq -r '.isDraft' "$release_json")" == "false" ]]; then
+              require_release_assets
+              download_dir="$(mktemp -d "$RUNNER_TEMP/published.XXXXXX")"
+              gh release download "$tag" --dir "$download_dir" \
+                --pattern "$RELEASE_APK" --pattern "$CHECKSUM_FILE" --clobber
+              (
+                cd "$download_dir"
+                sha256sum -c "$CHECKSUM_FILE"
+              )
+              "$RUNNER_TEMP/verify-release-apk.sh" \
+                "$download_dir/$RELEASE_APK"
+              echo "Release $tag was already published and fully verified."
+              exit 0
+            fi
+            gh release edit "$tag" --draft \
+              --title "$title" --notes-file docs/release-notes.md
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "$title" --notes-file docs/release-notes.md
+            gh release view "$tag" \
+              --json isDraft,assets,url,targetCommitish > "$release_json"
+            require_release_target
+          fi
+
+          while IFS= read -r asset; do
+            if [[ "$asset" != "$RELEASE_APK" && "$asset" != "$CHECKSUM_FILE" ]]; then
+              gh release delete-asset "$tag" "$asset" --yes
+            fi
+          done < <(jq -r '.assets[].name' "$release_json")
+
+          gh release upload "$tag" "$RELEASE_APK" "$CHECKSUM_FILE" --clobber
+          gh release view "$tag" \
+            --json isDraft,assets,url,targetCommitish > "$release_json"
+          require_release_target
+          require_release_assets
+          if [[ "$(jq -r '.isDraft' "$release_json")" != "true" ]]; then
+            echo "Release $tag left draft state before asset verification." >&2
+            exit 1
+          fi
+
+          download_dir="$(mktemp -d "$RUNNER_TEMP/draft.XXXXXX")"
+          gh release download "$tag" --dir "$download_dir" \
+            --pattern "$RELEASE_APK" --pattern "$CHECKSUM_FILE" --clobber
+          (
+            cd "$download_dir"
+            sha256sum -c "$CHECKSUM_FILE"
+          )
+          "$RUNNER_TEMP/verify-release-apk.sh" "$download_dir/$RELEASE_APK"
+          cmp --silent "$RELEASE_APK" "$download_dir/$RELEASE_APK" || {
+            echo 'Downloaded draft APK differs from the verified local APK.' >&2
+            exit 1
+          }
+
+          gh release edit "$tag" --draft=false --latest \
+            --title "$title" --notes-file docs/release-notes.md
+          gh release view "$tag" \
+            --json isDraft,assets,url,targetCommitish > "$release_json"
+          require_release_target
+          require_release_assets
+          if [[ "$(jq -r '.isDraft' "$release_json")" != "false" ]]; then
+            echo "Release $tag did not leave draft state." >&2
+            exit 1
+          fi
       - name: Remove temporary signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/update.keystore"
+        run: rm -f "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/release.csr"

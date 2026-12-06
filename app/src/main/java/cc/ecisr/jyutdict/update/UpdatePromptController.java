@@ -2,8 +2,12 @@ package cc.ecisr.jyutdict.update;
 
 import android.content.Context;
 import android.text.method.ScrollingMovementMethod;
+
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.LifecycleOwner;
 
 import cc.ecisr.jyutdict.R;
 import cc.ecisr.jyutdict.databinding.DialogUpdatePromptBinding;
@@ -22,12 +26,21 @@ public final class UpdatePromptController {
     private final AppCompatActivity activity;
     private AlertDialog promptDialog;
     private AlertDialog progressDialog;
+    private DialogUpdatePromptBinding promptBinding;
     private DialogVersionProgressBinding progressBinding;
     private UpdateDownloader.DownloadHandle downloadHandle;
+    private UpdateDownloader.DownloadHandle downloadCheckHandle;
     private AppUpdateClient.ReleaseInfo selectedRelease;
+    private boolean destroyed;
 
     private UpdatePromptController(AppCompatActivity activity) {
         this.activity = activity;
+        activity.getLifecycle().addObserver(new DefaultLifecycleObserver() {
+            @Override
+            public void onDestroy(@NonNull LifecycleOwner owner) {
+                destroy();
+            }
+        });
     }
 
     public static void checkAndPrompt(AppCompatActivity activity) {
@@ -54,6 +67,7 @@ public final class UpdatePromptController {
         selectedRelease = release;
         DialogUpdatePromptBinding binding = DialogUpdatePromptBinding.inflate(
                 activity.getLayoutInflater());
+        promptBinding = binding;
         binding.updateVersion.setText(UpdateTextFormatter.versionLabel(release.versionName()));
         binding.updateMeta.setText(release.assetSize() > 0
                 ? activity.getString(R.string.prompt_update_meta,
@@ -71,11 +85,7 @@ public final class UpdatePromptController {
         UpdateSettings.setLastNotifiedReleaseKey(activity,
                 release.tagName() + "|" + release.buildNumber() + "|" + release.assetName());
 
-        boolean downloaded = UpdateDownloader.isDownloaded(activity, release);
-        int positiveText = downloaded
-                ? R.string.prompt_update_install_ready
-                : R.string.prompt_update_install;
-        binding.updateInstall.setText(positiveText);
+        binding.updateInstall.setText(R.string.prompt_update_install);
         binding.updateInstall.setOnClickListener(view -> startForegroundDownload());
         binding.updateBackground.setOnClickListener(view -> {
             startBackgroundDownload();
@@ -90,6 +100,11 @@ public final class UpdatePromptController {
                 .setView(binding.getRoot())
                 .setOnDismissListener(dialog -> {
                     promptDialog = null;
+                    promptBinding = null;
+                    if (downloadCheckHandle != null) {
+                        downloadCheckHandle.cancel();
+                        downloadCheckHandle = null;
+                    }
                     if (downloadHandle == null) {
                         UpdateSettings.setDismissedBuild(activity, release.buildNumber());
                     }
@@ -101,6 +116,14 @@ public final class UpdatePromptController {
                     new android.graphics.drawable.ColorDrawable(
                             android.graphics.Color.TRANSPARENT));
         }
+        downloadCheckHandle = UpdateDownloader.checkDownloaded(
+                activity, release, state -> {
+                    if (!activityAlive() || promptBinding != binding
+                            || state != UpdateDownloader.DownloadState.VERIFIED) {
+                        return;
+                    }
+                    binding.updateInstall.setText(R.string.prompt_update_install_ready);
+                });
     }
 
     private void startForegroundDownload() {
@@ -162,10 +185,6 @@ public final class UpdatePromptController {
 
     private void startBackgroundDownload() {
         if (!activityAlive() || selectedRelease == null) return;
-        if (UpdateDownloader.isDownloaded(activity, selectedRelease)) {
-            startForegroundDownload();
-            return;
-        }
         UpdateSettings.setDismissedBuild(activity, selectedRelease.buildNumber());
         BackgroundUpdateWorker.enqueue(activity, selectedRelease);
         ToastUtil.msg(activity, activity.getString(R.string.version_background_started));
@@ -203,6 +222,31 @@ public final class UpdatePromptController {
     }
 
     private boolean activityAlive() {
-        return !activity.isFinishing() && !activity.isDestroyed();
+        return !destroyed && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    private void destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        if (downloadCheckHandle != null) {
+            downloadCheckHandle.cancel();
+            downloadCheckHandle = null;
+        }
+        if (downloadHandle != null) {
+            downloadHandle.cancel();
+            downloadHandle = null;
+        }
+        if (progressDialog != null) {
+            progressDialog.setOnDismissListener(null);
+            progressDialog.dismiss();
+            progressDialog = null;
+        }
+        progressBinding = null;
+        if (promptDialog != null) {
+            promptDialog.setOnDismissListener(null);
+            promptDialog.dismiss();
+            promptDialog = null;
+        }
+        promptBinding = null;
     }
 }

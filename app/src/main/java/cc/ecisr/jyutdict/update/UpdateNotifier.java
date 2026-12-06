@@ -100,6 +100,16 @@ public final class UpdateNotifier {
         manager.notify(PROGRESS_NOTIFICATION_ID, notification);
     }
 
+    static void notifyDownloadProgress(Context context,
+                                       AppUpdateClient.ReleaseInfo release,
+                                       long generation,
+                                       int percent,
+                                       long downloadedBytes,
+                                       long totalBytes) {
+        if (!UpdateSettings.isCurrentBackgroundGeneration(context, generation)) return;
+        notifyDownloadProgress(context, release, percent, downloadedBytes, totalBytes);
+    }
+
     /** Shows a completed notification that launches the APK installer. */
     public static void notifyInstallReady(Context context,
                                           AppUpdateClient.ReleaseInfo release) {
@@ -114,15 +124,26 @@ public final class UpdateNotifier {
             updateDir = new File(context.getFilesDir(), "updates");
         }
         File apkFile = new File(updateDir, release.assetName());
-        Uri uri = FileProvider.getUriForFile(
-                context, context.getPackageName() + ".fileprovider", apkFile);
         boolean mayInstall = UpdateManager.canInstallApk(context);
-        Intent launchIntent = mayInstall
-                ? new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_ACTIVITY_NEW_TASK)
-                : UpdateManager.installPermissionIntent(context);
+        Intent launchIntent = null;
+        if (mayInstall) {
+            try {
+                Uri uri = FileProvider.getUriForFile(
+                        context, context.getPackageName() + ".fileprovider", apkFile);
+                launchIntent = UpdateManager.systemInstallerIntent(context, uri);
+            } catch (RuntimeException exception) {
+                android.util.Log.w("UpdateNotifier",
+                        "Downloaded APK is not readable by an installer", exception);
+            }
+        } else {
+            launchIntent = UpdateManager.installPermissionIntent(context);
+        }
+        if (launchIntent == null) {
+            launchIntent = new Intent(context, SettingsActivity.class)
+                    .putExtra(SettingsActivity.EXTRA_SHOW_UPDATE_DIALOG, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        }
         PendingIntent contentIntent = PendingIntent.getActivity(
                 context,
                 INSTALL_NOTIFICATION_ID,
@@ -147,6 +168,13 @@ public final class UpdateNotifier {
         manager.cancel(PROGRESS_NOTIFICATION_ID);
     }
 
+    static void notifyInstallReady(Context context,
+                                   AppUpdateClient.ReleaseInfo release,
+                                   long generation) {
+        if (!UpdateSettings.isCurrentBackgroundGeneration(context, generation)) return;
+        notifyInstallReady(context, release);
+    }
+
     /** Shows a download failure notification. */
     public static void notifyDownloadFailed(Context context, String message) {
         Context localizedContext = LocaleUtil.wrap(context.getApplicationContext());
@@ -167,6 +195,23 @@ public final class UpdateNotifier {
                 .setAutoCancel(true)
                 .build();
         manager.notify(PROGRESS_NOTIFICATION_ID, notification);
+    }
+
+    static void notifyDownloadFailed(Context context, long generation, String message) {
+        if (!UpdateSettings.isCurrentBackgroundGeneration(context, generation)) return;
+        notifyDownloadFailed(context, message);
+    }
+
+    static void cancelDownloadProgress(Context context) {
+        NotificationManager manager = (NotificationManager) context.getApplicationContext()
+                .getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) manager.cancel(PROGRESS_NOTIFICATION_ID);
+    }
+
+    static void cancelDownloadProgress(Context context, long generation) {
+        if (UpdateSettings.isCurrentBackgroundGeneration(context, generation)) {
+            cancelDownloadProgress(context);
+        }
     }
 
     private static String formatBytes(long value) {

@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
@@ -42,6 +43,9 @@ public final class UpdateIntegrity {
             byte[] buffer = new byte[65536];
             int length;
             while ((length = input.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("Checksum cancelled");
+                }
                 digest.update(buffer, 0, length);
             }
         }
@@ -55,6 +59,9 @@ public final class UpdateIntegrity {
             int total = 0;
             int length;
             while ((length = stream.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("Checksum manifest cancelled");
+                }
                 if (total + length > limit) {
                     throw new IOException("Checksum manifest is too large");
                 }

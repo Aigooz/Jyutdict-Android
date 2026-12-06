@@ -1,5 +1,14 @@
 package cc.ecisr.jyutdict;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -9,8 +18,6 @@ import android.util.Log;
 import android.view.View;
 import android.view.Menu;
 import android.view.MenuItem;
-import android.content.Intent;
-import android.net.Uri;
 import android.view.inputmethod.EditorInfo;
 import android.widget.ArrayAdapter;
 import android.widget.Toast;
@@ -22,18 +29,24 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import cc.ecisr.jyutdict.databinding.ActivityTaishanBinding;
 import cc.ecisr.jyutdict.utils.ChineseTextConverter;
@@ -45,6 +58,19 @@ import cc.ecisr.jyutdict.utils.PronunciationPlayer;
 /** Reader for user-imported dictionaries and online Taishanese sources. */
 public class TaishanActivity extends LocalizedActivity {
     private static final String TAG = "TaishanActivity";
+    private static final String IMPORT_PREFERENCES = "taishan_import_status";
+    private static final String PREF_DICTIONARY_WORK_ID = "dictionary_work_id";
+    private static final String PREF_RECORDING_WORK_ID = "recording_work_id";
+    private static final String PREF_DICTIONARY_URI = "dictionary_uri";
+    private static final String PREF_RECORDING_URI = "recording_uri";
+    private static final String PREF_DICTIONARY_RESULT = "dictionary_result";
+    private static final String PREF_RECORDING_RESULT = "recording_result";
+    private static final String RESULT_SEPARATOR = "\n";
+    private static final String IMPORT_NOTIFICATION_CHANNEL = "taishan_imports";
+    private static final int DICTIONARY_NOTIFICATION_ID = 820;
+    private static final int RECORDING_NOTIFICATION_ID = 821;
+    private static final AtomicInteger VISIBLE_ACTIVITIES = new AtomicInteger();
+
     private ActivityTaishanBinding binding;
     private TaishanEntryAdapter adapter;
     private TaishanOnlineAdapter onlineAdapter;
@@ -52,34 +78,19 @@ public class TaishanActivity extends LocalizedActivity {
     private String pendingRecordingKey;
     private boolean importingRecording;
     private boolean importingDictionary;
+    private SharedPreferences importPreferences;
+    private String dictionaryImportWorkId;
+    private String recordingImportWorkId;
+    private final Set<String> observedImportWorkIds = new HashSet<>();
+    private boolean countedAsVisible;
     private final ActivityResultLauncher<String[]> dictionaryPicker = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(), uri -> {
-                if (uri == null || importingDictionary) return;
-                importingDictionary = true;
-                Toast.makeText(this, R.string.taishan_dictionary_importing, Toast.LENGTH_SHORT).show();
-                this.executor.execute(() -> {
-                    boolean success;
-                    try {
-                        TaishanDictionary.importDictionary(getApplicationContext(), uri);
-                        success = true;
-                    } catch (Exception exception) {
-                        Log.w(TAG, "Local dictionary import rejected", exception);
-                        success = false;
-                    }
-                    final boolean imported = success;
-                    this.mainHandler.post(() -> {
-                        if (isDestroyed() || binding == null) return;
-                        importingDictionary = false;
-                        Toast.makeText(this, imported ? R.string.taishan_dictionary_imported
-                                : R.string.taishan_dictionary_import_failed, Toast.LENGTH_LONG).show();
-                        if (imported) {
-                            selectedCategory = null;
-                            updateFilterButton();
-                            binding.taishanModeGroup.check(R.id.taishan_mode_local);
-                            loadEntries();
-                        }
-                    });
-                });
+                if (uri == null) return;
+                if (importingDictionary) {
+                    releaseImportUriPermission(getApplicationContext(), uri);
+                    return;
+                }
+                beginDictionaryImport(uri);
             });
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
@@ -126,27 +137,12 @@ public class TaishanActivity extends LocalizedActivity {
             new ActivityResultContracts.OpenDocument(), uri -> {
                 String key = pendingRecordingKey;
                 pendingRecordingKey = null;
-                if (uri == null || key == null) return;
-                importingRecording = true;
-                Toast.makeText(this, R.string.taishan_audio_importing, Toast.LENGTH_SHORT).show();
-                executor.execute(() -> {
-                    boolean success;
-                    try {
-                        recordings.importRecording(key, uri);
-                        success = true;
-                    } catch (Exception exception) {
-                        Log.w(TAG, "Recording import failed for " + key, exception);
-                        success = false;
-                    }
-                    final boolean imported = success;
-                    mainHandler.post(() -> {
-                        if (isDestroyed() || binding == null) return;
-                        importingRecording = false;
-                        adapter.refreshAudio();
-                        Toast.makeText(this, imported ? R.string.taishan_audio_imported
-                                : R.string.taishan_audio_import_failed, Toast.LENGTH_LONG).show();
-                    });
-                });
+                if (uri == null) return;
+                if (key == null || importingRecording) {
+                    releaseImportUriPermission(getApplicationContext(), uri);
+                    return;
+                }
+                beginRecordingImport(key, uri);
             });
     private volatile List<TaishanEntry> entries = Collections.emptyList();
     private final List<String> categories = new ArrayList<>();
@@ -178,6 +174,7 @@ public class TaishanActivity extends LocalizedActivity {
         }
 
         recordings = new TaishanRecordingStore(this);
+        importPreferences = getSharedPreferences(IMPORT_PREFERENCES, MODE_PRIVATE);
         onlineMode = !TaishanDictionary.isImported(this);
         if (savedInstanceState != null) {
             pendingRecordingKey = savedInstanceState.getString("recording_key");
@@ -272,11 +269,301 @@ public class TaishanActivity extends LocalizedActivity {
                     binding.taishanProgress, binding.taishanError, binding.taishanList,
                     binding.taishanEmpty);
         }
+        restoreImportObservers();
         loadEntries();
         if (onlineMode) {
             updateOnlineCount(null);
             scheduleOnlineSearch(false);
         }
+    }
+
+    private void restoreImportObservers() {
+        String dictionaryWork = importPreferences.getString(PREF_DICTIONARY_WORK_ID, null);
+        if (dictionaryWork != null) {
+            observeDictionaryImport(dictionaryWork);
+        } else {
+            releaseStoredImportUri(PREF_DICTIONARY_URI);
+            clearImportResults(false);
+            importPreferences.edit()
+                    .remove(PREF_DICTIONARY_URI)
+                    .commit();
+        }
+        String recordingWork = importPreferences.getString(PREF_RECORDING_WORK_ID, null);
+        if (recordingWork != null) {
+            observeRecordingImport(recordingWork);
+        } else {
+            releaseStoredImportUri(PREF_RECORDING_URI);
+            clearImportResults(true);
+            importPreferences.edit()
+                    .remove(PREF_RECORDING_URI)
+                    .commit();
+        }
+    }
+
+    private void beginDictionaryImport(Uri uri) {
+        importingDictionary = true;
+        try {
+            retainImportUriPermission(getApplicationContext(), uri);
+            clearImportResults(false);
+            importPreferences.edit()
+                    .putString(PREF_DICTIONARY_URI, uri.toString())
+                    .remove(PREF_DICTIONARY_WORK_ID)
+                    .commit();
+            UUID requestId = TaishanDictionary.enqueueImport(this, uri,
+                    (workId, failure) -> {
+                        if (failure != null) {
+                            failDictionaryImportStart(workId.toString(), uri, failure);
+                        } else if (binding != null && !isDestroyed()) {
+                            observeDictionaryImport(workId.toString());
+                        }
+                    });
+            dictionaryImportWorkId = requestId.toString();
+            importPreferences.edit()
+                    .putString(PREF_DICTIONARY_WORK_ID, dictionaryImportWorkId)
+                    .commit();
+            Toast.makeText(this, R.string.taishan_dictionary_importing,
+                    Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException exception) {
+            failDictionaryImportStart(null, uri, exception);
+        }
+    }
+
+    private void beginRecordingImport(String storageKey, Uri uri) {
+        importingRecording = true;
+        try {
+            retainImportUriPermission(getApplicationContext(), uri);
+            clearImportResults(true);
+            importPreferences.edit()
+                    .putString(PREF_RECORDING_URI, uri.toString())
+                    .remove(PREF_RECORDING_WORK_ID)
+                    .commit();
+            UUID requestId = TaishanRecordingStore.enqueueImport(
+                    this, storageKey, uri, (workId, failure) -> {
+                        if (failure != null) {
+                            failRecordingImportStart(workId.toString(), uri, failure);
+                        } else if (binding != null && !isDestroyed()) {
+                            observeRecordingImport(workId.toString());
+                        }
+                    });
+            recordingImportWorkId = requestId.toString();
+            importPreferences.edit()
+                    .putString(PREF_RECORDING_WORK_ID, recordingImportWorkId)
+                    .commit();
+            Toast.makeText(this, R.string.taishan_audio_importing,
+                    Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException exception) {
+            failRecordingImportStart(null, uri, exception);
+        }
+    }
+
+    private void failDictionaryImportStart(@Nullable String workId, Uri uri,
+                                           Throwable exception) {
+        releaseImportUriPermission(getApplicationContext(), uri);
+        String storedWorkId = importPreferences.getString(PREF_DICTIONARY_WORK_ID, null);
+        if (workId == null || workId.equals(dictionaryImportWorkId)
+                || workId.equals(storedWorkId)) {
+            importingDictionary = false;
+            dictionaryImportWorkId = null;
+            importPreferences.edit()
+                    .remove(PREF_DICTIONARY_WORK_ID)
+                    .remove(PREF_DICTIONARY_URI)
+                    .commit();
+            clearImportResults(false);
+            if (binding != null) {
+                Toast.makeText(this, R.string.taishan_dictionary_import_failed,
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+        logFailure("dictionary_enqueue_failed", exception);
+    }
+
+    private void failRecordingImportStart(@Nullable String workId, Uri uri,
+                                          Throwable exception) {
+        releaseImportUriPermission(getApplicationContext(), uri);
+        String storedWorkId = importPreferences.getString(PREF_RECORDING_WORK_ID, null);
+        if (workId == null || workId.equals(recordingImportWorkId)
+                || workId.equals(storedWorkId)) {
+            importingRecording = false;
+            recordingImportWorkId = null;
+            importPreferences.edit()
+                    .remove(PREF_RECORDING_WORK_ID)
+                    .remove(PREF_RECORDING_URI)
+                    .commit();
+            clearImportResults(true);
+            if (binding != null) {
+                adapter.refreshAudio();
+                Toast.makeText(this, R.string.taishan_audio_import_failed,
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+        logFailure("recording_enqueue_failed", exception);
+    }
+
+    private void observeDictionaryImport(String workId) {
+        dictionaryImportWorkId = workId;
+        importingDictionary = true;
+        try {
+            UUID uuid = UUID.fromString(workId);
+            if (!observedImportWorkIds.add(workId)) return;
+            WorkManager.getInstance(getApplicationContext())
+                    .getWorkInfoByIdLiveData(uuid)
+                    .observe(this, info -> handleDictionaryImport(workId, info));
+        } catch (RuntimeException exception) {
+            logFailure("dictionary_observe_failed", exception);
+            finishDictionaryImport(workId, false);
+        }
+    }
+
+    private void observeRecordingImport(String workId) {
+        recordingImportWorkId = workId;
+        importingRecording = true;
+        try {
+            UUID uuid = UUID.fromString(workId);
+            if (!observedImportWorkIds.add(workId)) return;
+            WorkManager.getInstance(getApplicationContext())
+                    .getWorkInfoByIdLiveData(uuid)
+                    .observe(this, info -> handleRecordingImport(workId, info));
+        } catch (RuntimeException exception) {
+            logFailure("recording_observe_failed", exception);
+            finishRecordingImport(workId, false);
+        }
+    }
+
+    private void handleDictionaryImport(String workId, @Nullable WorkInfo info) {
+        if (binding == null || !workId.equals(dictionaryImportWorkId)) return;
+        if (info == null) {
+            Boolean storedResult = readImportResult(false, workId);
+            finishDictionaryImport(workId, Boolean.TRUE.equals(storedResult));
+            return;
+        }
+        WorkInfo.State state = info.getState();
+        if (state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
+                || state == WorkInfo.State.BLOCKED) {
+            importingDictionary = true;
+            return;
+        }
+        if (!isFinished(state)) return;
+
+        finishDictionaryImport(workId, state == WorkInfo.State.SUCCEEDED);
+    }
+
+    private void handleRecordingImport(String workId, @Nullable WorkInfo info) {
+        if (binding == null || !workId.equals(recordingImportWorkId)) return;
+        if (info == null) {
+            Boolean storedResult = readImportResult(true, workId);
+            finishRecordingImport(workId, Boolean.TRUE.equals(storedResult));
+            return;
+        }
+        WorkInfo.State state = info.getState();
+        if (state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
+                || state == WorkInfo.State.BLOCKED) {
+            importingRecording = true;
+            return;
+        }
+        if (!isFinished(state)) return;
+
+        finishRecordingImport(workId, state == WorkInfo.State.SUCCEEDED);
+    }
+
+    private static boolean isFinished(WorkInfo.State state) {
+        return state == WorkInfo.State.SUCCEEDED || state == WorkInfo.State.FAILED
+                || state == WorkInfo.State.CANCELLED;
+    }
+
+    private void finishDictionaryImport(String workId, boolean success) {
+        if (!workId.equals(dictionaryImportWorkId)) return;
+        importingDictionary = false;
+        dictionaryImportWorkId = null;
+        cancelImportNotification(this, false);
+        releaseStoredImportUri(PREF_DICTIONARY_URI);
+        importPreferences.edit()
+                .remove(PREF_DICTIONARY_WORK_ID)
+                .remove(PREF_DICTIONARY_URI)
+                .commit();
+        importPreferences.edit()
+                .remove(importResultKey(false, workId))
+                .commit();
+        if (binding == null) return;
+        Toast.makeText(this, success ? R.string.taishan_dictionary_imported
+                : R.string.taishan_dictionary_import_failed, Toast.LENGTH_LONG).show();
+        if (success) {
+            selectedCategory = null;
+            updateFilterButton();
+            binding.taishanModeGroup.check(R.id.taishan_mode_local);
+            loadEntries();
+        }
+    }
+
+    private void finishRecordingImport(String workId, boolean success) {
+        if (!workId.equals(recordingImportWorkId)) return;
+        importingRecording = false;
+        recordingImportWorkId = null;
+        cancelImportNotification(this, true);
+        releaseStoredImportUri(PREF_RECORDING_URI);
+        importPreferences.edit()
+                .remove(PREF_RECORDING_WORK_ID)
+                .remove(PREF_RECORDING_URI)
+                .commit();
+        importPreferences.edit()
+                .remove(importResultKey(true, workId))
+                .commit();
+        if (binding == null) return;
+        adapter.refreshAudio();
+        Toast.makeText(this, success ? R.string.taishan_audio_imported
+                : R.string.taishan_audio_import_failed, Toast.LENGTH_LONG).show();
+    }
+
+    private void releaseStoredImportUri(String key) {
+        if (importPreferences == null) return;
+        String value = importPreferences.getString(key, null);
+        if (value == null) return;
+        try {
+            releaseImportUriPermission(getApplicationContext(), Uri.parse(value));
+        } catch (RuntimeException exception) {
+            logFailure("import_uri_cleanup_failed", exception);
+        }
+    }
+
+    static void recordImportResult(Context context, boolean recording,
+                                   UUID workId, boolean success) {
+        if (context == null || workId == null) return;
+        String value = workId + RESULT_SEPARATOR + (success ? "1" : "0");
+        context.getApplicationContext()
+                .getSharedPreferences(IMPORT_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putString(importResultKey(recording, workId.toString()), value)
+                .commit();
+    }
+
+    @Nullable
+    private Boolean readImportResult(boolean recording, String workId) {
+        if (importPreferences == null) return null;
+        String value = importPreferences.getString(
+                importResultKey(recording, workId), null);
+        if (value == null) return null;
+        String prefix = workId + RESULT_SEPARATOR;
+        if (!value.startsWith(prefix)) return null;
+        return "1".equals(value.substring(prefix.length()));
+    }
+
+    private static String importResultKey(boolean recording, String workId) {
+        return (recording ? PREF_RECORDING_RESULT : PREF_DICTIONARY_RESULT)
+                + "_" + workId;
+    }
+
+    private void clearImportResults(boolean recording) {
+        if (importPreferences == null) return;
+        String prefix = (recording ? PREF_RECORDING_RESULT : PREF_DICTIONARY_RESULT)
+                + "_";
+        SharedPreferences.Editor editor = importPreferences.edit();
+        boolean changed = false;
+        for (String key : importPreferences.getAll().keySet()) {
+            if (key.startsWith(prefix)) {
+                editor.remove(key);
+                changed = true;
+            }
+        }
+        if (changed) editor.commit();
     }
 
     private void loadEntries() {
@@ -301,7 +588,7 @@ public class TaishanActivity extends LocalizedActivity {
                     }
                 });
             } catch (Exception exception) {
-                Log.w(TAG, "Local dictionary load failed", exception);
+                logFailure("dictionary_load_failed", exception);
                 runOnUiThread(() -> {
                     if (token != loadToken || isDestroyed() || binding == null) return;
                     offlineLoadFailed = true;
@@ -354,8 +641,9 @@ public class TaishanActivity extends LocalizedActivity {
         String category = selectedCategory;
         executor.execute(() -> {
             List<TaishanEntry> result = new ArrayList<>();
+            TaishanEntry.SearchFilter filter = TaishanEntry.compileFilter(query, category);
             for (TaishanEntry entry : entries) {
-                if (entry.matches(query, category)) result.add(entry);
+                if (entry.matches(filter)) result.add(entry);
             }
             runOnUiThread(() -> {
                 if (token != filterToken || isDestroyed() || binding == null) return;
@@ -438,7 +726,7 @@ public class TaishanActivity extends LocalizedActivity {
                         (which, button) -> {
                             cancelAudioLookup();
                             PronunciationPlayer.stop();
-                            pendingRecordingKey = TaishanRecordingStore.key(entry);
+                            pendingRecordingKey = TaishanRecordingStore.storageKey(entry);
                             audioPicker.launch(new String[]{"audio/*"});
                         })
                 .setNegativeButton(R.string.button_cancel, null);
@@ -502,7 +790,7 @@ public class TaishanActivity extends LocalizedActivity {
                     useOnlineRecordings(entry, result, showChoices);
                 });
             } catch (Exception exception) {
-                Log.w(TAG, "Online recording lookup failed for " + key, exception);
+                logFailure("online_recording_lookup_failed", exception);
                 mainHandler.post(() -> {
                     if (token != audioToken || binding == null || isFinishing() || isDestroyed()) return;
                     lookupKey = null;
@@ -689,7 +977,7 @@ public class TaishanActivity extends LocalizedActivity {
                         && ((TaishanDictionaryRepository.SearchException) exception).cancelled) {
                     return;
                 }
-                Log.w(TAG, "Online dictionary search failed for " + lastOnlineQuery, exception);
+                logFailure("online_dictionary_search_failed", exception);
                 mainHandler.post(() -> {
                     if (token != dictionaryToken || binding == null || !onlineMode
                             || isFinishing() || isDestroyed()) return;
@@ -755,6 +1043,96 @@ public class TaishanActivity extends LocalizedActivity {
         if (adapter != null) adapter.refreshAudio();
     }
 
+    private static void retainImportUriPermission(Context context, Uri uri) {
+        context.getContentResolver().takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
+
+    static void releaseImportUriPermission(Context context, Uri uri) {
+        try {
+            context.getContentResolver().releasePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) {}
+    }
+
+    static void logImportFailure(String event, Throwable exception) {
+        logFailure(event, exception);
+    }
+
+    private static void logFailure(String event, Throwable exception) {
+        String type = exception == null ? "none" : exception.getClass().getSimpleName();
+        Log.w(TAG, event + " type=" + type);
+    }
+
+    static void notifyImportFinished(Context context, boolean recording, boolean success) {
+        if (VISIBLE_ACTIVITIES.get() > 0) return;
+        Context appContext = context.getApplicationContext();
+        NotificationManager manager =
+                (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && !manager.areNotificationsEnabled()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    IMPORT_NOTIFICATION_CHANNEL,
+                    appContext.getString(R.string.taishan_dictionary_import),
+                    NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setDescription(appContext.getString(R.string.taishan_dictionary_importing));
+            manager.createNotificationChannel(channel);
+        }
+
+        Intent intent = new Intent(appContext, TaishanActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int notificationId = recording
+                ? RECORDING_NOTIFICATION_ID : DICTIONARY_NOTIFICATION_ID;
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                appContext, notificationId, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        int text = recording
+                ? (success ? R.string.taishan_audio_imported : R.string.taishan_audio_import_failed)
+                : (success ? R.string.taishan_dictionary_imported
+                        : R.string.taishan_dictionary_import_failed);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(appContext, IMPORT_NOTIFICATION_CHANNEL)
+                : new Notification.Builder(appContext);
+        Notification notification = builder
+                .setSmallIcon(success
+                        ? android.R.drawable.stat_sys_download_done
+                        : android.R.drawable.stat_notify_error)
+                .setContentTitle(appContext.getString(R.string.app_name))
+                .setContentText(appContext.getString(text))
+                .setContentIntent(contentIntent)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .build();
+        try {
+            manager.notify(notificationId, notification);
+        } catch (RuntimeException ignored) {}
+    }
+
+    static void cancelImportNotification(Context context, boolean recording) {
+        NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.cancel(recording ? RECORDING_NOTIFICATION_ID : DICTIONARY_NOTIFICATION_ID);
+        }
+    }
+
+    private void markVisible(boolean visible) {
+        if (visible == countedAsVisible) return;
+        countedAsVisible = visible;
+        VISIBLE_ACTIVITIES.addAndGet(visible ? 1 : -1);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        markVisible(true);
+    }
+
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
@@ -766,6 +1144,7 @@ public class TaishanActivity extends LocalizedActivity {
 
     @Override
     protected void onStop() {
+        markVisible(false);
         cancelAudioLookup();
         if (onlineMode) {
             mainHandler.removeCallbacks(dictionarySearchRequest);
@@ -795,6 +1174,7 @@ public class TaishanActivity extends LocalizedActivity {
 
     @Override
     protected void onDestroy() {
+        markVisible(false);
         ++loadToken;
         ++filterToken;
         cancelAudioLookup();

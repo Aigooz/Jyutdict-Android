@@ -14,11 +14,11 @@ public class UpdateIntegrityTest {
     public void parsesGnuAndWindowsChecksumManifest() {
         String digest = "0123456789abcdef0123456789abcdef"
                 + "0123456789abcdef0123456789abcdef";
-        String manifest = digest.toUpperCase() + "  Yueci-Android-dual-debug.apk\n"
+        String manifest = digest.toUpperCase() + "  Yueci-Android-dual-release.apk\n"
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *other.apk\n";
         assertEquals(digest, UpdateIntegrity.digestForAsset(
-                manifest, "Yueci-Android-dual-debug.apk"));
+                manifest, "Yueci-Android-dual-release.apk"));
     }
 
     @Test

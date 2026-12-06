@@ -1,12 +1,7 @@
 .gradle/
 .idea/
 local.properties
-
-
 build/
-.claude/
-.vscode/
-build.log
 .claude/
 .vscode/
 *.keystore
@@ -14,3 +9,9 @@ build.log
 .env
 .env.*
 app/src/main/assets/taishan-dictionary.v1.json
+
+# Root-only Android QA captures, UI dumps, temporary JARs, and logs.
+/*.png
+/*.xml
+/*.jar
+/*.log

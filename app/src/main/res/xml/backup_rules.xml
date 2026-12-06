@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="taishan-dictionary.v1.json" />
+    <exclude domain="file" path="taishan-recordings/" />
+    <exclude domain="file" path="result-pages/" />
+    <exclude domain="file" path="*.bak" />
+    <exclude domain="file" path="*.new" />
+</full-backup-content>

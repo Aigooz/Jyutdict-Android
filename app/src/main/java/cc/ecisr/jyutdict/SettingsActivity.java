@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ProgressBar;
 
@@ -36,6 +37,7 @@ import cc.ecisr.jyutdict.utils.ToastUtil;
 import cc.ecisr.jyutdict.update.AppUpdateClient;
 import cc.ecisr.jyutdict.update.BackgroundUpdateWorker;
 import cc.ecisr.jyutdict.update.UpdateDownloader;
+import cc.ecisr.jyutdict.update.UpdateInstallResult;
 import cc.ecisr.jyutdict.update.UpdateManager;
 import cc.ecisr.jyutdict.update.UpdateSettings;
 
@@ -45,6 +47,7 @@ public class SettingsActivity extends LocalizedActivity {
     private static final String EXTRA_LANGUAGE_CHANGED = "language_changed";
     public static final String EXTRA_SHOW_UPDATE_DIALOG = "show_update_dialog";
     private static final String SETTINGS_FRAGMENT_TAG = "settings_fragment";
+    private static final int REQUEST_INSTALL_CONFIRMATION = 9102;
     private static final Pattern SEMANTIC_VERSION_PATTERN = Pattern.compile(
             "^(\\d+)\\.(\\d+)\\.(\\d+)(?:[-+].*)?$");
 
@@ -53,7 +56,11 @@ public class SettingsActivity extends LocalizedActivity {
     DialogVersionProgressBinding versionProgressDialogBinding;
     AlertDialog versionProgressDialog;
     UpdateDownloader.DownloadHandle downloadHandle;
+    UpdateDownloader.DownloadHandle downloadCheckHandle;
     AppUpdateClient.ReleaseInfo selectedUpdate;
+    long versionCheckGeneration;
+    long downloadCheckGeneration;
+    long downloadGeneration;
 
     String versionNameThis;
     int[] currentVersion;
@@ -66,6 +73,7 @@ public class SettingsActivity extends LocalizedActivity {
         super.onCreate(savedInstanceState);
         ActivitySettingsBinding binding = ActivitySettingsBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+        handlePackageInstallerResult(getIntent(), Integer.MIN_VALUE);
         if (savedInstanceState != null
                 && getIntent().getBooleanExtra(EXTRA_THEME_TRANSITION, false)) {
             android.view.View content = findViewById(android.R.id.content);
@@ -137,22 +145,33 @@ public class SettingsActivity extends LocalizedActivity {
         versionDialog.setOnDismissListener(dialog -> {
             versionDialog = null;
             versionDialogBinding = null;
+            downloadCheckGeneration++;
+            if (downloadCheckHandle != null) {
+                downloadCheckHandle.cancel();
+                downloadCheckHandle = null;
+            }
         });
         versionDialog.show();
         checkVersion();
     }
 
     private void checkVersion() {
+        long generation = ++versionCheckGeneration;
         setVersionStatus(getString(R.string.version_status_checking));
         setVersionCheckEnabled(false);
-        AppUpdateClient.fetchLatestRelease(this, this::applyUpdateResult);
+        setVersionActionsEnabled(false);
+        AppUpdateClient.fetchLatestRelease(this,
+                result -> applyUpdateResult(generation, result));
     }
 
-    private void applyUpdateResult(AppUpdateClient.UpdateResult result) {
-        if (versionDialogBinding == null) return;
+    private void applyUpdateResult(long generation,
+                                   AppUpdateClient.UpdateResult result) {
+        if (!activityAlive() || generation != versionCheckGeneration
+                || versionDialogBinding == null) return;
         if (result.message() != null) {
             selectedUpdate = null;
             versionDialogBinding.versionUpdateAction.setVisibility(android.view.View.GONE);
+            versionDialogBinding.versionBackgroundAction.setVisibility(android.view.View.GONE);
             setVersionStatus(result.message());
             setVersionCheckEnabled(true);
             return;
@@ -160,26 +179,39 @@ public class SettingsActivity extends LocalizedActivity {
         selectedUpdate = result.release();
         boolean hasUsableAsset = result.hasUpdate() && selectedUpdate != null
                 && selectedUpdate.hasAsset();
-        boolean downloaded = hasUsableAsset
-                && UpdateDownloader.isDownloaded(this, selectedUpdate);
         boolean showForegroundUpdate = hasUsableAsset;
+        setVersionActionsEnabled(false);
         versionDialogBinding.versionUpdateAction.setVisibility(
                 showForegroundUpdate ? android.view.View.VISIBLE : android.view.View.GONE);
         versionDialogBinding.versionBackgroundAction.setVisibility(
-                hasUsableAsset && !downloaded ? android.view.View.VISIBLE : android.view.View.GONE);
+                hasUsableAsset ? android.view.View.VISIBLE : android.view.View.GONE);
         setVersionStatus(result.hasUpdate()
                 ? getString(R.string.version_status_build_available,
                         selectedUpdate != null ? selectedUpdate.tagName() : "")
                 : getString(R.string.version_status_current));
         setVersionCheckEnabled(true);
+        if (hasUsableAsset) checkSelectedUpdateDownloaded(selectedUpdate);
+    }
+
+    private void checkSelectedUpdateDownloaded(AppUpdateClient.ReleaseInfo release) {
+        if (downloadCheckHandle != null) downloadCheckHandle.cancel();
+        long request = ++downloadCheckGeneration;
+        downloadCheckHandle = UpdateDownloader.checkDownloaded(this, release, state -> {
+            if (!activityAlive() || request != downloadCheckGeneration
+                    || versionDialogBinding == null || selectedUpdate != release) {
+                return;
+            }
+            downloadCheckHandle = null;
+            boolean verified = state == UpdateDownloader.DownloadState.VERIFIED;
+            versionDialogBinding.versionUpdateAction.setVisibility(android.view.View.VISIBLE);
+            versionDialogBinding.versionBackgroundAction.setVisibility(
+                    verified ? android.view.View.GONE : android.view.View.VISIBLE);
+        });
     }
 
     private void downloadSelectedInBackground() {
         if (selectedUpdate == null || !selectedUpdate.hasAsset()) return;
-        if (UpdateDownloader.isDownloaded(this, selectedUpdate)) {
-            ToastUtil.msg(this, getString(R.string.version_background_already_downloaded));
-            return;
-        }
+        UpdateDownloader.cancelForegroundDownload();
         BackgroundUpdateWorker.enqueue(this, selectedUpdate);
         if (versionDialog != null) versionDialog.dismiss();
         ToastUtil.msg(this, getString(R.string.version_background_started));
@@ -187,15 +219,26 @@ public class SettingsActivity extends LocalizedActivity {
 
     private void downloadSelectedUpdate() {
         if (selectedUpdate == null || !selectedUpdate.hasAsset() || downloadHandle != null) return;
+        BackgroundUpdateWorker.cancel(this);
+        downloadCheckGeneration++;
+        if (downloadCheckHandle != null) {
+            downloadCheckHandle.cancel();
+            downloadCheckHandle = null;
+        }
+        AppUpdateClient.ReleaseInfo release = selectedUpdate;
+        long request = ++downloadGeneration;
         setVersionStatus(getString(R.string.version_download_started));
         setVersionCheckEnabled(false);
-        versionDialogBinding.versionUpdateAction.setEnabled(false);
+        setVersionActionsEnabled(false);
         showDownloadProgressDialog();
-        downloadHandle = UpdateDownloader.downloadAndInstall(this, selectedUpdate,
+        downloadHandle = UpdateDownloader.downloadAndInstall(this, release,
                 new UpdateDownloader.ProgressCallback() {
                     @Override
                     public void onProgress(int percent, long downloadedBytes, long totalBytes) {
-                        if (versionProgressDialogBinding == null) return;
+                        if (!activityAlive() || request != downloadGeneration
+                                || versionProgressDialogBinding == null) {
+                            return;
+                        }
                         ProgressBar progressBar = versionProgressDialogBinding.versionProgressBar;
                         if (totalBytes > 0) {
                             progressBar.setIndeterminate(false);
@@ -218,13 +261,16 @@ public class SettingsActivity extends LocalizedActivity {
 
                     @Override
                     public void onComplete(boolean success, String message) {
+                        if (!activityAlive() || request != downloadGeneration) return;
                         downloadHandle = null;
                         hideDownloadProgressDialog();
                         if (versionDialogBinding != null) {
-                            versionDialogBinding.versionUpdateAction.setEnabled(true);
-                            setVersionCheckEnabled(success);
+                            setVersionActionsEnabled(true);
+                            setVersionCheckEnabled(true);
                             if (success) {
                                 setVersionStatus(getString(R.string.version_download_complete));
+                                versionDialogBinding.versionBackgroundAction.setVisibility(
+                                        android.view.View.GONE);
                             } else if (message != null
                                     && message.equals(getString(R.string.version_download_cancelled))) {
                                 setVersionStatus(getString(R.string.version_download_cancelled));
@@ -273,6 +319,10 @@ public class SettingsActivity extends LocalizedActivity {
         versionProgressDialogBinding = null;
     }
 
+    private boolean activityAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
     private String formatBytes(long value) {
         if (value < 1024) return value + " B";
         double size = value / 1024.0;
@@ -316,6 +366,54 @@ public class SettingsActivity extends LocalizedActivity {
         }
     }
 
+    private void setVersionActionsEnabled(boolean enabled) {
+        if (versionDialogBinding == null) return;
+        if (versionDialogBinding.versionUpdateAction.getVisibility() == View.VISIBLE) {
+            versionDialogBinding.versionUpdateAction.setEnabled(enabled);
+        }
+        if (versionDialogBinding.versionBackgroundAction.getVisibility() == View.VISIBLE) {
+            versionDialogBinding.versionBackgroundAction.setEnabled(enabled);
+        }
+    }
+
+    private boolean handlePackageInstallerResult(Intent intent, int fallbackStatus) {
+        UpdateInstallResult result = UpdateInstallResult.fromIntent(intent, fallbackStatus);
+        switch (result.state()) {
+            case NONE:
+                return false;
+            case PENDING_USER_ACTION:
+                UpdateInstallResult.clearExtras(intent);
+                Intent confirmation = result.confirmationIntent();
+                if (confirmation == null) {
+                    showInstallFailure(result.message());
+                    return true;
+                }
+                try {
+                    startActivityForResult(confirmation, REQUEST_INSTALL_CONFIRMATION);
+                } catch (RuntimeException exception) {
+                    showInstallFailure(exception.getMessage());
+                }
+                return true;
+            case SUCCEEDED:
+                UpdateInstallResult.clearExtras(intent);
+                ToastUtil.msg(this, getString(R.string.version_download_complete));
+                return true;
+            case FAILED:
+                UpdateInstallResult.clearExtras(intent);
+                showInstallFailure(result.message());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void showInstallFailure(String message) {
+        String detail = message == null || message.isEmpty()
+                ? getString(R.string.version_status_failed)
+                : message;
+        ToastUtil.msg(this, getString(R.string.version_download_failed, detail));
+    }
+
     private void openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -331,9 +429,66 @@ public class SettingsActivity extends LocalizedActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (handlePackageInstallerResult(intent, Integer.MIN_VALUE)) return;
+        if (!intent.getBooleanExtra(EXTRA_SHOW_UPDATE_DIALOG, false)) return;
+        intent.removeExtra(EXTRA_SHOW_UPDATE_DIALOG);
+        if (downloadHandle != null) return;
+        if (versionDialog != null && versionDialog.isShowing()) {
+            checkVersion();
+        } else {
+            showVersionDialog();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
-        if (versionDialog != null) versionDialog.dismiss();
+        versionCheckGeneration++;
+        downloadCheckGeneration++;
+        downloadGeneration++;
+        if (isFinishing() && downloadCheckHandle != null) {
+            downloadCheckHandle.cancel();
+            downloadCheckHandle = null;
+        }
+        if (isFinishing() && downloadHandle != null) {
+            downloadHandle.cancel();
+            downloadHandle = null;
+        }
+        if (versionProgressDialog != null) {
+            versionProgressDialog.setOnDismissListener(null);
+            versionProgressDialog.dismiss();
+            versionProgressDialog = null;
+        }
+        versionProgressDialogBinding = null;
+        if (versionDialog != null) {
+            versionDialog.setOnDismissListener(null);
+            versionDialog.dismiss();
+            versionDialog = null;
+        }
+        versionDialogBinding = null;
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_INSTALL_CONFIRMATION) {
+            handleInstallActivityResult(resultCode, data);
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void handleInstallActivityResult(int resultCode, Intent data) {
+        UpdateInstallResult result = UpdateInstallResult.fromActivityResult(resultCode, data);
+        if (result.state() == UpdateInstallResult.State.SUCCEEDED) {
+            UpdateInstallResult.clearExtras(data);
+            ToastUtil.msg(this, getString(R.string.version_download_complete));
+        } else {
+            UpdateInstallResult.clearExtras(data);
+            showInstallFailure(result.message());
+        }
     }
 
     public static class SettingsFragment extends PreferenceFragmentCompat {
@@ -350,7 +505,9 @@ public class SettingsActivity extends LocalizedActivity {
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+            getPreferenceManager().setSharedPreferencesName("settings");
             setPreferencesFromResource(R.xml.root_preferences, rootKey);
+            ensureDefaultPreferences();
             switchAdvancedSearch = findPreference("advanced_search");
             switchAreaColoring = findPreference("area_coloring");
             switchPhraseMeaningDomain = findPreference("phrase_meaning_domain");
@@ -408,7 +565,8 @@ public class SettingsActivity extends LocalizedActivity {
             }
             if (clearCache != null) {
                 clearCache.setOnPreferenceClickListener(preference -> {
-                    int deleted = DiskTextCache.clear(requireContext());
+                    Context context = requireContext().getApplicationContext();
+                    int deleted = DiskTextCache.clear(context);
                     LocationArticleRepository.clearMemoryCache();
                     ToastUtil.msg(
                             requireContext(),
@@ -453,6 +611,39 @@ public class SettingsActivity extends LocalizedActivity {
 
         private SharedPreferences preferences() {
             return requireContext().getSharedPreferences("settings", Context.MODE_PRIVATE);
+        }
+
+        private void ensureDefaultPreferences() {
+            SharedPreferences preferences = preferences();
+            SharedPreferences.Editor editor = preferences.edit();
+            if (!preferences.contains("advanced_search")) {
+                editor.putBoolean("advanced_search", false);
+            }
+            if (!preferences.contains("reverse_search_concise")) {
+                editor.putBoolean("reverse_search_concise", true);
+            }
+            if (!preferences.contains("area_coloring")) {
+                editor.putBoolean("area_coloring", true);
+            }
+            if (!preferences.contains("area_coloring_darken_ratio")) {
+                editor.putFloat("area_coloring_darken_ratio", 0.92f);
+            }
+            if (!preferences.contains("long_press_location_card")) {
+                editor.putBoolean("long_press_location_card", true);
+            }
+            if (!preferences.contains("phrase_meaning_domain")) {
+                editor.putBoolean("phrase_meaning_domain", false);
+            }
+            if (!preferences.contains("ipa_presence")) {
+                editor.putBoolean("ipa_presence", true);
+            }
+            if (!preferences.contains("theme_mode")) {
+                editor.putString("theme_mode", "follow_system");
+            }
+            if (!preferences.contains("app_locale")) {
+                editor.putString("app_locale", "system");
+            }
+            editor.apply();
         }
     }
 
