@@ -207,20 +207,7 @@ jobs:
           arch: x86_64
           disable-animations: false
           script: |
-            set -euo pipefail
-            app_id_suffix="$(sed -n 's/^appApplicationIdSuffix=//p' gradle.properties | tr -d '\r')"
-            pkg="cc.ecisr.jyutdict${app_id_suffix}"
-            adb install -r "$RELEASE_APK"
-            adb logcat -c || true
-            adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
-            sleep 10
-            crash_log="$(adb logcat -d -b crash || true)"
-            if printf '%s' "$crash_log" | grep -q 'FATAL EXCEPTION'; then
-              printf '%s\n' "$crash_log" >&2
-              echo "Release APK crashed on launch ($pkg)." >&2
-              exit 1
-            fi
-            echo "Release APK launched without a fatal exception."
+            set -eu; suffix="$(sed -n 's/^appApplicationIdSuffix=//p' gradle.properties | tr -d '\r')"; pkg="cc.ecisr.jyutdict${suffix}"; adb install -r "$RELEASE_APK"; adb logcat -c || true; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1; sleep 12; crash="$(adb logcat -d -b crash || true)"; if printf '%s' "$crash" | grep -q 'FATAL EXCEPTION'; then printf '%s\n' "$crash" >&2; echo "Release APK crashed on launch ($pkg)." >&2; exit 1; fi; echo "Release APK launched without a fatal exception ($pkg)."
       - name: Upload R8 mapping
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
