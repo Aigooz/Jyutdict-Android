@@ -2,6 +2,8 @@ package cc.ecisr.jyutdict.utils;
 
 import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
+import android.content.Context;
+import android.provider.Settings;
 import android.transition.ChangeBounds;
 import android.transition.Fade;
 import android.transition.TransitionManager;
@@ -23,9 +25,22 @@ public final class MotionUtil {
     private MotionUtil() {
     }
 
+    /** True when the user disabled system animations (accessibility / remove animations). */
+    public static boolean animationsDisabled(Context context) {
+        if (context == null) return false;
+        try {
+            return Settings.Global.getFloat(
+                    context.getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
     /** Animates visibility and the layout reflow caused by GONE views. */
     public static void beginLayoutTransition(ViewGroup root) {
         if (root == null || !root.isLaidOut() || root.getWindowToken() == null) return;
+        if (animationsDisabled(root.getContext())) return;
 
         TransitionSet transition = new TransitionSet();
         transition.setOrdering(TransitionSet.ORDERING_TOGETHER);
@@ -54,7 +69,7 @@ public final class MotionUtil {
     }
 
     public static void animateTextColor(TextView view, @ColorInt int from, @ColorInt int to) {
-        if (!view.isLaidOut()) {
+        if (!view.isLaidOut() || animationsDisabled(view.getContext())) {
             view.setTextColor(to);
             return;
         }
@@ -72,6 +87,7 @@ public final class MotionUtil {
      */
     public static void animateFlatButtonPulse(View view) {
         if (view == null || !view.isLaidOut()) return;
+        if (animationsDisabled(view.getContext())) return;
         view.animate().cancel();
         view.setScaleX(0.91f);
         view.setScaleY(0.91f);
@@ -86,7 +102,8 @@ public final class MotionUtil {
     /** Quickly fades changed text out and back in without retaining stale end actions. */
     public static void setText(TextView view, CharSequence text) {
         CharSequence current = view.getText();
-        if (String.valueOf(current).contentEquals(text) || !view.isLaidOut()) {
+        if (String.valueOf(current).contentEquals(text) || !view.isLaidOut()
+                || animationsDisabled(view.getContext())) {
             view.setText(text);
             return;
         }
@@ -110,7 +127,7 @@ public final class MotionUtil {
 
     /** Fades and lifts freshly replaced content into place. */
     public static void reveal(View view) {
-        if (!view.isLaidOut()) {
+        if (!view.isLaidOut() || animationsDisabled(view.getContext())) {
             view.setAlpha(1f);
             view.setTranslationY(0f);
             return;
@@ -130,6 +147,10 @@ public final class MotionUtil {
 
     public static void fadeTo(View view, float alpha) {
         view.animate().cancel();
+        if (animationsDisabled(view.getContext())) {
+            view.setAlpha(alpha);
+            return;
+        }
         view.animate()
                 .alpha(alpha)
                 .setDuration(DURATION_SHORT)
@@ -139,7 +160,7 @@ public final class MotionUtil {
     }
 
     public static void fadeThroughColor(ViewGroup root, @ColorInt int color, Runnable action) {
-        if (!root.isLaidOut()) {
+        if (!root.isLaidOut() || animationsDisabled(root.getContext())) {
             action.run();
             return;
         }
@@ -163,6 +184,11 @@ public final class MotionUtil {
             view.post(() -> fadeIn(view));
             return;
         }
+        if (animationsDisabled(view.getContext())) {
+            view.animate().cancel();
+            view.setAlpha(1f);
+            return;
+        }
         view.animate().cancel();
         view.setAlpha(0f);
         view.animate()
@@ -175,6 +201,10 @@ public final class MotionUtil {
 
     /** Keeps RecyclerView changes noticeable without the stock 250 ms change pause. */
     public static void configureItemAnimator(RecyclerView recyclerView) {
+        if (animationsDisabled(recyclerView.getContext())) {
+            recyclerView.setItemAnimator(null);
+            return;
+        }
         DefaultItemAnimator animator = new DefaultItemAnimator();
         animator.setAddDuration(DURATION_MEDIUM);
         animator.setRemoveDuration(DURATION_SHORT);

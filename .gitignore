@@ -2,6 +2,7 @@
 .idea/
 local.properties
 build/
+dist/
 .claude/
 .vscode/
 *.keystore

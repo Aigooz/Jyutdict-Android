@@ -15,6 +15,13 @@ import java.util.List;
 public class ColorUtil {
     public static final String DEFAULT_LOCATION_COLOR = "#888888";
 
+    /**
+     * 地點/讀音的色相仍然用於區分不同方言點，但過度飽和會讓密集的釋義頁像調色盤。
+     * 這裡把飽和度封頂，保留色相辨識度，同時讓文字更耐看、對比更穩。
+     */
+    private static final float LOCATION_SATURATION_CAP = 0.42f;
+    private static final float LOCATION_VALUE_CAP = 0.74f;
+
     private static float clamp(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
     }
@@ -263,6 +270,12 @@ public class ColorUtil {
         Color.colorToHSV(color, hsv);
         hsv[2] = clamp(hsv[2] * safeRatio, 0f, 1f);
         hsv[1] = clamp(hsv[1] / (safeRatio * safeRatio), 0f, 1f);
+        if (hsv[1] > LOCATION_SATURATION_CAP) {
+            hsv[1] = LOCATION_SATURATION_CAP;
+        }
+        if (hsv[2] > LOCATION_VALUE_CAP) {
+            hsv[2] = LOCATION_VALUE_CAP;
+        }
         return Color.HSVToColor(hsv);
     }
 

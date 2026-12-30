@@ -2,6 +2,9 @@
 <resources>
 
     <style name="AppTheme" parent="Theme.MaterialComponents.Light.NoActionBar.Bridge">
+        <item name="fieldBackground">@color/colorFieldLight</item>
+        <item name="segmentSelectedBackground">@color/colorSegmentSelLight</item>
+        <item name="segmentSelectedText">@color/colorSegmentSelTextLight</item>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
@@ -9,6 +12,15 @@
         <item name="colorSecondaryVariant">@color/colorSecondaryVariant</item>
         <item name="colorSurface">@color/colorBackground</item>
         <item name="colorOnSurface">@color/colorBlack</item>
+        <item name="colorOnPrimary">@color/colorOnPrimary</item>
+        <item name="colorPrimaryContainer">@color/colorPrimaryContainer</item>
+        <item name="colorOnPrimaryContainer">@color/colorOnPrimaryContainer</item>
+        <item name="colorSecondaryContainer">@color/colorSecondaryContainer</item>
+        <item name="colorOnSecondaryContainer">@color/colorOnSecondaryContainer</item>
+        <item name="colorSurfaceVariant">@color/colorSurfaceVariant</item>
+        <item name="colorOnSurfaceVariant">@color/colorOnSurfaceVariant</item>
+        <item name="colorOutline">@color/colorOutline</item>
+        <item name="colorOnBackground">@color/colorOnBackground</item>
         <item name="clockBackground">@color/colorBackground</item>
         <item name="cardBackground">@color/cardBackground</item>
         <item name="clockHover">@color/colorHover</item>
@@ -34,6 +46,9 @@
     </style>
 
     <style name="DarkTheme" parent="Theme.MaterialComponents.NoActionBar.Bridge">
+        <item name="fieldBackground">@color/colorFieldDark</item>
+        <item name="segmentSelectedBackground">@color/colorSegmentSelDark</item>
+        <item name="segmentSelectedText">@color/colorSegmentSelTextDark</item>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
@@ -41,6 +56,15 @@
         <item name="colorSecondaryVariant">@color/colorSecondaryVariant</item>
         <item name="colorSurface">@color/colorBackgroundDark</item>
         <item name="colorOnSurface">@color/colorHover</item>
+        <item name="colorOnPrimary">@color/colorOnPrimary</item>
+        <item name="colorPrimaryContainer">@color/colorPrimaryContainer</item>
+        <item name="colorOnPrimaryContainer">@color/colorOnPrimaryContainer</item>
+        <item name="colorSecondaryContainer">@color/colorSecondaryContainerDark</item>
+        <item name="colorOnSecondaryContainer">@color/colorOnSecondaryContainerDark</item>
+        <item name="colorSurfaceVariant">@color/colorSurfaceVariantDark</item>
+        <item name="colorOnSurfaceVariant">@color/colorOnSurfaceVariantDark</item>
+        <item name="colorOutline">@color/colorOutlineDark</item>
+        <item name="colorOnBackground">@color/colorOnBackgroundDark</item>
         <item name="clockBackground">@color/colorBackgroundDark</item>
         <item name="cardBackground">@color/cardBackgroundDark</item>
         <item name="clockHover">@color/colorHoverDark</item>
@@ -66,6 +90,9 @@
     </style>
 
     <style name="DarkSettingsTheme" parent="Theme.MaterialComponents.NoActionBar.Bridge">
+        <item name="fieldBackground">@color/colorFieldDark</item>
+        <item name="segmentSelectedBackground">@color/colorSegmentSelDark</item>
+        <item name="segmentSelectedText">@color/colorSegmentSelTextDark</item>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
@@ -98,6 +125,9 @@
     </style>
 
     <style name="Theme.Jyutdict.Light.Dialog.Alert" parent="Theme.MaterialComponents.Light.Dialog.Alert.Bridge">
+        <item name="fieldBackground">@color/colorFieldLight</item>
+        <item name="segmentSelectedBackground">@color/colorSegmentSelLight</item>
+        <item name="segmentSelectedText">@color/colorSegmentSelTextLight</item>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorSecondary">@color/colorPrimary</item>
         <item name="colorAccent">@color/colorPrimary</item>
@@ -124,6 +154,9 @@
     </style>
 
     <style name="Theme.Jyutdict.Dark.Dialog.Alert" parent="Theme.MaterialComponents.Dialog.Alert.Bridge">
+        <item name="fieldBackground">@color/colorFieldDark</item>
+        <item name="segmentSelectedBackground">@color/colorSegmentSelDark</item>
+        <item name="segmentSelectedText">@color/colorSegmentSelTextDark</item>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorSecondary">@color/colorPrimary</item>
         <item name="colorAccent">@color/colorPrimary</item>
@@ -157,7 +190,7 @@
     </style>
 
     <style name="ShapeAppearance.Jyutdict.Straight" parent="ShapeAppearance.MaterialComponents">
-        <item name="cornerSize">8dp</item>
+        <item name="cornerSize">12dp</item>
     </style>
 
     <style name="Widget.Jyutdict.Toolbar" parent="Widget.AppCompat.Toolbar">

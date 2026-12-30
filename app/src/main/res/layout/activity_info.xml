@@ -19,7 +19,7 @@
     <com.google.android.material.tabs.TabLayout
         android:id="@+id/tab_layout"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
+        android:layout_height="@dimen/compact_touch_target"
         android:background="?attr/clockBackground"
         app:tabIndicatorColor="@color/colorPrimary"
         app:tabIndicatorFullWidth="false"
@@ -52,6 +52,7 @@
             style="@style/ButtonTextColor"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:minHeight="@dimen/compact_touch_target"
             android:layout_gravity="center"
             android:background="#00000000"
             android:foreground="?selectableItemBackground"

@@ -1,17 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 主色調：經典朱紅 -->
-    <color name="colorPrimary">#D32913</color>
-    <color name="colorPrimaryDarkTheme">#FF8A7A</color>
-    <color name="colorPrimaryDark">#A22C29</color>
-    <color name="colorAccent">#721121</color>
-    <color name="colorSecondary">#721121</color>
-    <color name="colorSecondaryVariant">#530C18</color>
+    <!-- 主色調：沉穩的朱砂紅（比純亮紅更耐看，白字對比約 6:1） -->
+    <color name="colorPrimary">#A93226</color>
+    <color name="colorPrimaryDarkTheme">#F09A8E</color>
+    <color name="colorPrimaryDark">#7C2018</color>
+    <color name="colorAccent">#8A2A20</color>
+    <color name="colorSecondary">#8A2A20</color>
+    <color name="colorSecondaryVariant">#5C150F</color>
+
+    <!-- 主色容器與軟性感強調色：用於選中態、搜尋欄、分段控制 -->
+    <color name="colorPrimaryContainer">#F6DBD5</color>
+    <color name="colorOnPrimaryContainer">#3D0A05</color>
+    <color name="colorSecondaryContainer">#F1D6D0</color>
+    <color name="colorOnSecondaryContainer">#3D0A05</color>
+    <color name="colorSurfaceVariant">#ECE7DD</color>
+    <color name="colorOnSurfaceVariant">#43413B</color>
+    <color name="colorOutline">#8C8980</color>
+    <color name="colorOnBackground">#14130E</color>
+    <color name="colorOnPrimary">#FFFFFF</color>
+    <!-- 暗色主題對應角色 -->
+    <color name="colorSecondaryContainerDark">#4A2520</color>
+    <color name="colorOnSecondaryContainerDark">#F7C9C1</color>
+    <color name="colorSurfaceVariantDark">#2F2F37</color>
+    <color name="colorOnSurfaceVariantDark">#9E9CA8</color>
+    <color name="colorOutlineDark">#6E6C78</color>
+    <color name="colorOnBackgroundDark">#ECE7DD</color>
+    <color name="colorOnPrimaryDark">#2A0A05</color>
+    <color name="colorFieldLight">#ECE7DC</color>
+    <color name="colorFieldDark">#2A2A30</color>
+    <color name="colorSegmentSelLight">#F1D6D0</color>
+    <color name="colorSegmentSelDark">#4A2520</color>
+    <color name="colorSegmentSelTextLight">#8A2A20</color>
+    <color name="colorSegmentSelTextDark">#F7C9C1</color>
+    <!-- 分段控制選中色：以 values-night 覆蓋，避免在 drawable / color-state-list 內引用 theme 屬性（部分機型會在 inflate 時崩潰） -->
+    <color name="segSelectedBg">#F1D6D0</color>
+    <color name="segSelectedText">#8A2A20</color>
 
     <!-- 亮色主題中性色：暖紙色，與網頁端 #F4F4EE 對齊 -->
     <color name="colorBackground">#F4F4EE</color>
-    <color name="colorHover">#E9E8DF</color>
-    <color name="cardBackground">#FFFFFF</color>
+    <color name="colorHover">#ECE7DD</color>
+    <color name="cardBackground">#FFFDF8</color>
     <color name="colorUnavailable">#D9D7CD</color>
     <color name="colorUnavailableText">#9A988E</color>
     <color name="colorGray">#43413B</color>

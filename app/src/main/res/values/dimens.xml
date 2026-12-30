@@ -1,5 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 4dp spacing scale -->
+    <dimen name="space_1">4dp</dimen>
+    <dimen name="space_2">8dp</dimen>
+    <dimen name="space_3">12dp</dimen>
+    <dimen name="space_4">16dp</dimen>
+    <dimen name="space_5">20dp</dimen>
+    <dimen name="space_6">24dp</dimen>
+
+    <!-- Corner radii -->
+    <dimen name="radius_badge">8dp</dimen>
+    <dimen name="radius_control">12dp</dimen>
+    <dimen name="radius_card">16dp</dimen>
+    <dimen name="radius_dialog">24dp</dimen>
+
+    <!-- Backwards-compatible aliases -->
     <dimen name="space_xs">4dp</dimen>
     <dimen name="space_xl">24dp</dimen>
     <dimen name="compact_touch_target">48dp</dimen>
